@@ -299,9 +299,9 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.points), 13)
         self.assertGreater(result.loans[0].interest_saved, 0)
         self.assertGreater(result.loans[0].months_saved, 0)
-        # 13 extras (today and each month through the horizon) and the roof
-        # leave; 12 rents (today+3 onward) stay.
-        self.assertEqual(result.summary.liquid_delta, -13 * 300.0 - 2000.0 + 12 * 700.0)
+        # 12 extras (one per loan payment in the horizon) and the roof leave;
+        # 12 rents (today+3 onward) stay.
+        self.assertEqual(result.summary.liquid_delta, -12 * 300.0 - 2000.0 + 12 * 700.0)
 
         baseline = await scenarios.project(ProjectIn(months=12), self.db, self.user)
         self.assertEqual(baseline.summary.liquid_delta, 0.0)

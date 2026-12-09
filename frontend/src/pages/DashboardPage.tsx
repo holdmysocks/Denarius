@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/select";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { useDashboard } from "@/api/dashboard";
+import SafeToSpendCard from "@/components/SafeToSpendCard";
 import { useAccountBalanceHistory, useAccounts } from "@/api/accounts";
 import { useCategories } from "@/api/categories";
 import {
@@ -759,6 +760,8 @@ export default function DashboardPage() {
           </DialogContent>
         </Dialog>
       </div>
+
+      <SafeToSpendCard />
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

@@ -58,6 +58,8 @@ class ExtraPayment:
     amount: Decimal
     start_date: date
     monthly: bool
+    # Cash account the extra is paid from; None leaves cash untouched.
+    source_account_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,8 @@ class LoanRow:
     interest: Decimal
     principal: Decimal
     balance: Decimal
+    # Extra principal actually applied on this payment, per source account.
+    extras: tuple[tuple[str | None, Decimal], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,8 @@ def amortize(loan: Loan, extras: list[ExtraPayment] | None = None) -> LoanSchedu
 
     A monthly extra applies to every payment dated on or after its start; a
     one-off extra is applied with the first payment on or after its date.
+    An extra is never larger than what is still owed after the regular
+    payment, so the final payment is not overpaid.
     """
     extras = extras or []
     monthly_rate = loan.annual_rate / Decimal("1200")
@@ -113,18 +119,23 @@ def amortize(loan: Loan, extras: list[ExtraPayment] | None = None) -> LoanSchedu
         if balance <= 0:
             break
         d = loan.next_payment_date + relativedelta(months=k)
-        extra = ZERO
-        for e in extras:
-            if e.monthly:
-                if e.start_date <= d:
-                    extra += e.amount
-            elif e.start_date <= d and (previous is None or e.start_date > previous):
-                extra += e.amount
         interest = _q(balance * monthly_rate)
-        principal = min(max(loan.payment - interest, ZERO) + extra, balance)
-        balance = _q(balance - principal)
+        remaining = balance - min(max(loan.payment - interest, ZERO), balance)
+        applied: list[tuple[str | None, Decimal]] = []
+        for e in extras:
+            due = (
+                e.start_date <= d
+                if e.monthly
+                else e.start_date <= d and (previous is None or e.start_date > previous)
+            )
+            amount = min(e.amount, remaining) if due else ZERO
+            if amount > 0:
+                applied.append((e.source_account_id, amount))
+                remaining -= amount
+        principal = balance - remaining
+        balance = _q(remaining)
         total_interest += interest
-        rows.append(LoanRow(d, interest, principal, balance))
+        rows.append(LoanRow(d, interest, principal, balance, tuple(applied)))
         previous = d
         if balance <= 0:
             payoff = d
@@ -201,23 +212,12 @@ def apply_adjustments(
             )
         elif kind == "extra_loan_payment":
             monthly = adj["frequency"] == "monthly"
+            source = adj.get("source_account_id")
+            # The cash leg is added by project_scenario on the dates the loan
+            # actually takes the extra, so it stops when the loan is paid off.
             loan_extras.setdefault(str(adj["loan_account_id"]), []).append(
-                ExtraPayment(adj["amount"], adj["start_date"], monthly)
+                ExtraPayment(adj["amount"], adj["start_date"], monthly, str(source) if source else None)
             )
-            if adj.get("source_account_id"):
-                result.append(
-                    Flow(
-                        # tagged so the payments can stop once the loan is gone
-                        id=f"scenario:{n}:loan:{adj['loan_account_id']}",
-                        name=adj.get("name") or "Extra loan payment",
-                        account_id=str(adj["source_account_id"]),
-                        amount=-adj["amount"],
-                        first_date=adj["start_date"],
-                        frequency="monthly" if monthly else None,
-                        kind="scenario",
-                        carry_overdue=False,
-                    )
-                )
         else:
             raise ValueError(f"Unknown adjustment type: {kind}")
     return result, loan_extras
@@ -303,7 +303,7 @@ def project_scenario(
     Loan balances follow their amortisation schedule; every other account
     moves only with its scheduled flows. Regular loan payments are assumed to
     already exist as recurring bills, so only *extra* payments are taken from
-    cash here.
+    cash here. An extra payment on a loan without mortgage details is ignored.
     """
     if months < 1:
         raise ValueError("months must be at least 1")
@@ -318,13 +318,23 @@ def project_scenario(
         loan.account_id: amortize(loan, loan_extras.get(loan.account_id)) for loan in loans
     }
 
-    # Extra payments drawn from a cash account stop when the loan is paid off.
-    for index, flow in enumerate(adjusted_flows):
-        if ":loan:" not in flow.id:
-            continue
-        schedule = scen_schedules.get(flow.id.split(":loan:")[1])
-        if schedule and schedule.payoff_date:
-            adjusted_flows[index] = replace(flow, end_date=schedule.payoff_date)
+    # Extra payments leave their cash account on the day the loan takes them.
+    for schedule in scen_schedules.values():
+        for row in schedule.rows:
+            for n, (source, amount) in enumerate(row.extras):
+                if source is None:
+                    continue
+                adjusted_flows.append(
+                    Flow(
+                        id=f"scenario:extra:{schedule.loan.account_id}:{row.date.isoformat()}:{n}",
+                        name=f"Extra payment · {schedule.loan.name}",
+                        account_id=source,
+                        amount=-amount,
+                        first_date=row.date,
+                        kind="scenario",
+                        carry_overdue=False,
+                    )
+                )
 
     loan_ids = set(base_schedules)
     cash = [

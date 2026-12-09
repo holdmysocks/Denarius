@@ -9,6 +9,8 @@ const TransactionsPage = lazy(() => import("@/pages/TransactionsPage"));
 const BudgetsPage = lazy(() => import("@/pages/BudgetsPage"));
 const RecurringPage = lazy(() => import("@/pages/RecurringPage"));
 const ForecastPage = lazy(() => import("@/pages/ForecastPage"));
+const FundsPage = lazy(() => import("@/pages/FundsPage"));
+const CalendarPage = lazy(() => import("@/pages/CalendarPage"));
 const MortgagePage = lazy(() => import("@/pages/MortgagePage"));
 const LoanPage = lazy(() => import("@/pages/LoanPage"));
 const NetWorthPage = lazy(() => import("@/pages/NetWorthPage"));
@@ -39,6 +41,8 @@ export default function App() {
             <Route path="/budgets" element={<BudgetsPage />} />
             <Route path="/recurring" element={<RecurringPage />} />
             <Route path="/forecast" element={<ForecastPage />} />
+            <Route path="/funds" element={<FundsPage />} />
+            <Route path="/calendar" element={<CalendarPage />} />
             <Route path="/mortgage" element={<MortgagePage />} />
             <Route path="/loans" element={<LoanPage />} />
             <Route path="/networth" element={<NetWorthPage />} />

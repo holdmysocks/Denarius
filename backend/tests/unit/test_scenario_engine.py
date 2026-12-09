@@ -73,10 +73,20 @@ class AmortizeTests(unittest.TestCase):
         self.assertEqual(schedule.rows[1].principal, D("100"))
 
     def test_extra_never_overpays_the_balance(self):
-        schedule = amortize(loan(), [ExtraPayment(D("5000"), TODAY, False)])
+        schedule = amortize(loan(), [ExtraPayment(D("5000"), TODAY, False, "chk")])
         self.assertEqual(len(schedule.rows), 1)
         self.assertEqual(schedule.rows[0].principal, D("1200"))
         self.assertEqual(schedule.rows[0].balance, D("0.00"))
+        # Only what was still owed after the regular 100 is taken from cash.
+        self.assertEqual(schedule.rows[0].extras, (("chk", D("1100")),))
+
+    def test_extras_record_what_was_applied_and_from_where(self):
+        schedule = amortize(
+            loan(), [ExtraPayment(D("100"), TODAY, True, "chk"), ExtraPayment(D("50"), date(2027, 3, 1), False, None)]
+        )
+        self.assertEqual(schedule.rows[0].extras, (("chk", D("100")),))
+        self.assertEqual(schedule.rows[1].extras, (("chk", D("100")), (None, D("50"))))
+        self.assertEqual(amortize(loan()).rows[0].extras, ())
 
     def test_interest_accrues_on_the_falling_balance(self):
         schedule = amortize(loan("10000", "12", "1000"))
@@ -172,13 +182,14 @@ class AdjustmentTests(unittest.TestCase):
         adj = [{"type": "extra_loan_payment", "loan_account_id": "mort", "amount": D("200"),
                 "frequency": "monthly", "start_date": date(2027, 2, 1), "source_account_id": "chk"}]
         flows, extras = apply_adjustments([], adj, TODAY)
-        self.assertEqual(extras, {"mort": [ExtraPayment(D("200"), date(2027, 2, 1), True)]})
-        self.assertEqual((flows[0].account_id, flows[0].amount, flows[0].frequency), ("chk", D("-200"), "monthly"))
+        self.assertEqual(extras, {"mort": [ExtraPayment(D("200"), date(2027, 2, 1), True, "chk")]})
+        # The cash leg is created later, on the loan's own payment dates.
+        self.assertEqual(flows, [])
 
         no_source = dict(adj[0], source_account_id=None, frequency="once")
         flows, extras = apply_adjustments([], [no_source], TODAY)
         self.assertEqual(flows, [])
-        self.assertFalse(extras["mort"][0].monthly)
+        self.assertEqual((extras["mort"][0].monthly, extras["mort"][0].source_account_id), (False, None))
 
     def test_unknown_item_is_ignored_and_unknown_type_rejected(self):
         adj = [{"type": "remove_recurring", "recurring_item_id": "gone", "start_date": None}]
@@ -250,11 +261,27 @@ class ProjectScenarioTests(unittest.TestCase):
         self.assertGreater(comparison.interest_saved, D("0"))
         self.assertLess(comparison.scenario_payoff_date, comparison.baseline_payoff_date)
         self.assertEqual(comparison.interest_saved, comparison.baseline_interest - comparison.scenario_interest)
-        # 12 extras leave checking inside the horizon (Feb..Jan).
+        # 12 extras leave checking inside the horizon, on the loan's payment
+        # dates (1 Feb .. 1 Jan).
         self.assertEqual(result.liquid_delta, D("-6000"))
         # Cash became equity, and less interest accrued, so net worth is up.
         self.assertGreater(result.net_worth_delta, D("0"))
         self.assertLess(result.net_worth_delta, D("500"))
+
+    def test_extra_cash_leaves_on_the_loan_payment_date_not_the_start_date(self):
+        adj = [{"type": "extra_loan_payment", "loan_account_id": "mort", "amount": D("500"),
+                "frequency": "monthly", "start_date": TODAY, "source_account_id": "chk"}]
+        # One month: today 10 Jan .. 10 Feb. The only loan payment is 1 Feb.
+        result = self.run_scenario(adj, months=1)
+        self.assertEqual(result.liquid_delta, D("-500"))
+        self.assertEqual(result.net_worth_delta, D("0"))  # 500 cash became 500 equity
+
+    def test_extra_without_a_source_account_leaves_cash_alone(self):
+        adj = [{"type": "extra_loan_payment", "loan_account_id": "mort", "amount": D("500"),
+                "frequency": "once", "start_date": TODAY, "source_account_id": None}]
+        result = self.run_scenario(adj, months=1)
+        self.assertEqual(result.liquid_delta, D("0"))
+        self.assertEqual(result.net_worth_delta, D("500"))
 
     def test_cash_leg_of_extra_payments_stops_at_payoff(self):
         self.loans = [Loan("mort", "Mortgage", D("1200"), D("0"), D("100"), date(2027, 2, 1))]
@@ -269,9 +296,9 @@ class ProjectScenarioTests(unittest.TestCase):
 
     def test_extra_on_an_unknown_loan_changes_nothing_on_the_loan_side(self):
         adj = [{"type": "extra_loan_payment", "loan_account_id": "nope", "amount": D("100"),
-                "frequency": "once", "start_date": date(2027, 2, 1), "source_account_id": None}]
+                "frequency": "once", "start_date": date(2027, 2, 1), "source_account_id": "chk"}]
         result = self.run_scenario(adj)
-        self.assertEqual(result.net_worth_delta, D("0"))
+        self.assertEqual((result.liquid_delta, result.net_worth_delta), (D("0"), D("0")))
 
     def test_horizon_from_a_month_end_and_leap_year(self):
         result = project_scenario(self.accounts, self.flows, self.loans, [], date(2027, 8, 31), 6)
@@ -306,6 +333,7 @@ class AdjustmentSchemaTests(unittest.TestCase):
         flows, extras = apply_adjustments([], [a.model_dump() for a in parsed], TODAY)
         self.assertEqual(len(flows), 2)
         self.assertEqual(list(extras), [self.item])
+        self.assertIsNone(extras[self.item][0].source_account_id)
 
     def test_invalid_adjustments_are_rejected(self):
         bad = [

@@ -17,6 +17,8 @@ import {
   Moon,
   Sun,
   LogOut,
+  PiggyBank,
+  CalendarDays,
   type LucideIcon,
 } from "lucide-react";
 import { useAuthStore } from "@/store/authStore";
@@ -45,6 +47,8 @@ const PRIMARY: NavItem[] = [
   { to: "/budgets", label: "Budgets", icon: Target },
   { to: "/recurring", label: "Recurring", icon: RotateCcw },
   { to: "/forecast", label: "Forecast", icon: Scale },
+  { to: "/calendar", label: "Calendar", icon: CalendarDays },
+  { to: "/funds", label: "Funds", icon: PiggyBank },
   { to: "/mortgage", label: "Mortgage", icon: Home },
   { to: "/loans", label: "Loans", icon: Landmark },
   { to: "/reports", label: "Reports", icon: BarChart3 },
