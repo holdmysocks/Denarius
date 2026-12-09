@@ -18,6 +18,7 @@ from app.routers import (
     auth, accounts, expense_accounts, mortgage, transactions, categories,
     budgets, recurring, networth, reports, dashboard, users, system, forecast,
     shortcuts, notifications, rules, receipts,
+    funds, cashflow, scenarios,
 )
 from app.routers import export as export_router_module
 from app.scheduler.setup import start_scheduler, stop_scheduler
@@ -163,4 +164,7 @@ app.include_router(system.router, prefix=PREFIX)
 app.include_router(shortcuts.router, prefix=PREFIX)
 app.include_router(notifications.router, prefix=PREFIX)
 app.include_router(receipts.router, prefix=PREFIX)
+app.include_router(funds.router, prefix=PREFIX)
+app.include_router(cashflow.router, prefix=PREFIX)
+app.include_router(scenarios.router, prefix=PREFIX)
 app.include_router(export_router_module.router, prefix=PREFIX)

@@ -62,6 +62,8 @@ class UnsubscribeIn(BaseModel):
 class NotificationSettings(BaseModel):
     push_bills: bool
     push_budgets: bool
+    # Optional so clients that predate the low-balance alert keep working.
+    push_low_balance: bool | None = None
 
 
 class NotificationSettingsOut(NotificationSettings):
@@ -152,7 +154,8 @@ async def _settings_out(db: AsyncSession, user: User) -> NotificationSettingsOut
         select(func.count()).select_from(PushSubscription).where(PushSubscription.user_id == user.id)
     )
     return NotificationSettingsOut(
-        push_bills=user.push_bills, push_budgets=user.push_budgets, device_count=count or 0
+        push_bills=user.push_bills, push_budgets=user.push_budgets,
+        push_low_balance=user.push_low_balance, device_count=count or 0
     )
 
 
@@ -172,6 +175,8 @@ async def set_notification_settings(
 ):
     current_user.push_bills = data.push_bills
     current_user.push_budgets = data.push_budgets
+    if data.push_low_balance is not None:
+        current_user.push_low_balance = data.push_low_balance
     await db.commit()
     return await _settings_out(db, current_user)
 

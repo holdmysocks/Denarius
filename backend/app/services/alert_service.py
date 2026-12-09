@@ -30,7 +30,7 @@ _BILL_STAGES = {1: ("tomorrow", "due tomorrow"), 0: ("today", "due today"), -1: 
 @dataclass(frozen=True)
 class Alert:
     key: str
-    kind: str  # "bill" | "budget"
+    kind: str  # "bill" | "budget" | "low_balance"
     message: PushMessage
 
 
@@ -82,6 +82,11 @@ async def collect_alerts(db: AsyncSession, today: date) -> list[Alert]:
                 tag=f"budget-{budget.id}",
             ),
         ))
+
+    # Imported here: planning_data imports this module for ``Alert``.
+    from app.services.planning_data import low_balance_alerts
+
+    alerts.extend(await low_balance_alerts(db, today))
     return alerts
 
 
@@ -107,6 +112,7 @@ async def send_pending_alerts(db: AsyncSession, today: date) -> int:
         wanted = [
             a for a in alerts
             if (a.kind == "bill" and user.push_bills) or (a.kind == "budget" and user.push_budgets)
+            or (a.kind == "low_balance" and user.push_low_balance)
         ]
         if not wanted:
             continue

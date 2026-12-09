@@ -31,6 +31,7 @@ from app.models import (  # noqa: F401
     api_key, shortcut_settings, push_subscription,
     transaction_rule,
     attachment,
+    planning,
 )
 
 config = context.config

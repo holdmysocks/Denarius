@@ -4,6 +4,7 @@ import api from "./client";
 export interface PushPreferences {
   push_bills: boolean;
   push_budgets: boolean;
+  push_low_balance?: boolean;
 }
 
 export interface PushSettingsOut extends PushPreferences {
