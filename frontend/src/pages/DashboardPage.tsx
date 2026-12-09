@@ -50,6 +50,7 @@ import { useExpenseAccounts, type ExpenseAccountOut } from "@/api/expenseAccount
 import { useDashboardStore } from "@/store/dashboardStore";
 import { useSettingsStore } from "@/store/settingsStore";
 import { formatCurrency, formatDate, formatMonth, todayString, cn } from "@/lib/utils";
+import { QuickAddBar } from "@/components/transactions/QuickAddBar";
 
 const CHART_COLORS = [
   "#6366f1", "#10b981", "#f59e0b", "#ef4444", "#3b82f6",
@@ -759,6 +760,8 @@ export default function DashboardPage() {
           </DialogContent>
         </Dialog>
       </div>
+
+      <QuickAddBar />
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

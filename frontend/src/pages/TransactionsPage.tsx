@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Plus, Trash2, Pencil, Search, ChevronLeft, ChevronRight, Download } from "lucide-react";
+import { Plus, Trash2, Pencil, Search, ChevronLeft, ChevronRight, Download, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -28,11 +28,13 @@ import {
   effectiveTransactionType,
   isPairedTransaction,
   isPairedTransfer,
+  isSplit,
   useTransactions,
   useCreateTransaction,
   useDeleteTransaction,
   useUpdateTransaction,
   type OncePerMonthOverride,
+  type PayeeSuggestion,
   type TransactionCreateInput,
   type TransactionOut,
   type TransactionQueryParams,
@@ -44,6 +46,11 @@ import { useExpenseAccounts, type ExpenseAccountOut } from "@/api/expenseAccount
 import { useCategories, type CategoryOut } from "@/api/categories";
 import { formatCurrency, formatDate, todayString, cn } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settingsStore";
+import { CategoryField } from "@/components/transactions/CategoryField";
+import { PayeeInput } from "@/components/transactions/PayeeInput";
+import { QuickAddBar } from "@/components/transactions/QuickAddBar";
+import { RuleDialog } from "@/components/transactions/RuleDialog";
+import { splitError, toSplitInputs, type SplitRow } from "@/lib/splits";
 
 const PAGE_SIZE = 20;
 
@@ -65,6 +72,17 @@ interface TxFormState {
   expense_account_id: string;
   category_id: string;
   notes: string;
+  /** Empty unless the transaction is split across categories. */
+  splits: SplitRow[];
+}
+
+/** Category fields of a create/update payload: one category, or a split. */
+function categoryPayload(form: TxFormState) {
+  const split = form.type !== "transfer" && form.splits.length > 0;
+  return {
+    category_id: !split && form.category_id !== "none" && form.category_id ? form.category_id : null,
+    splits: split ? toSplitInputs(form.splits) : [],
+  };
 }
 
 const emptyForm = (tz: string): TxFormState => ({
@@ -77,6 +95,7 @@ const emptyForm = (tz: string): TxFormState => ({
   expense_account_id: "",
   category_id: "none",
   notes: "",
+  splits: [],
 });
 
 function Spinner() {
@@ -211,7 +230,7 @@ export default function TransactionsPage() {
       type: form.type,
       account_id: form.account_id,
       notes: form.notes || null,
-      category_id: form.category_id !== "none" && form.category_id ? form.category_id : null,
+      ...categoryPayload(form),
       transfer_account_id: form.type === "transfer" && form.transfer_account_id ? form.transfer_account_id : null,
       expense_account_id: (form.type === "expense" || form.type === "income") && form.expense_account_id ? form.expense_account_id : null,
       ...(override ? { once_per_month_override: override } : {}),
@@ -244,7 +263,29 @@ export default function TransactionsPage() {
     if (!form.account_id) { setFormError("From account is required."); return; }
     if (form.type === "transfer" && !form.transfer_account_id) { setFormError("To account is required for transfers."); return; }
     if (form.type === "transfer" && form.transfer_account_id === form.account_id) { setFormError("From and To accounts must be different."); return; }
+    if (form.type !== "transfer" && form.splits.length > 0) {
+      const problem = splitError(form.amount, form.splits);
+      if (problem) { setFormError(problem); return; }
+    }
     await submitAddPayload(buildAddPayload());
+  }
+
+  // Choosing a known payee fills in what it was filed under last time,
+  // without overwriting anything already chosen.
+  function handlePayeePick(payee: PayeeSuggestion) {
+    setForm((current) => {
+      if (current.type !== payee.type) return current;
+      const categoryKnown = categories.some((c) => c.id === payee.category_id && c.type === current.type);
+      return {
+        ...current,
+        category_id:
+          current.category_id === "none" && current.splits.length === 0 && categoryKnown && payee.category_id
+            ? payee.category_id
+            : current.category_id,
+        account_id: current.account_id || (accounts.some((a) => a.id === payee.account_id) ? payee.account_id : ""),
+        expense_account_id: current.expense_account_id || payee.expense_account_id || "",
+      };
+    });
   }
 
   async function handleAddOverride(override: OncePerMonthOverride) {
@@ -307,7 +348,7 @@ export default function TransactionsPage() {
                   </div>
                   <div className="space-y-1">
                     <Label>Type</Label>
-                    <Select value={form.type} onValueChange={(v) => setForm({ ...form, type: v as TransactionType, transfer_account_id: v !== "transfer" ? "" : form.transfer_account_id })}>
+                    <Select value={form.type} onValueChange={(v) => setForm({ ...form, type: v as TransactionType, splits: [], transfer_account_id: v !== "transfer" ? "" : form.transfer_account_id })}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="expense">Expense</SelectItem>
@@ -319,10 +360,11 @@ export default function TransactionsPage() {
                 </div>
                 <div className="space-y-1">
                   <Label>Description</Label>
-                  <Input
+                  <PayeeInput
                     placeholder="e.g. Grocery run"
                     value={form.description}
-                    onChange={(e) => setForm({ ...form, description: e.target.value })}
+                    onChange={(description) => setForm((current) => ({ ...current, description }))}
+                    onPick={handlePayeePick}
                     required
                   />
                 </div>
@@ -375,21 +417,15 @@ export default function TransactionsPage() {
                     />
                   </div>
                 )}
-                <div className="space-y-1">
-                  <Label>Category</Label>
-                  <SearchableSelect
-                    value={form.category_id}
-                    onValueChange={(v) => setForm({ ...form, category_id: v })}
-                      options={[
-                        { value: "none", label: "Uncategorized" },
-                        ...[...categories]
-                          .filter((c) => c.type === form.type)
-                          .sort((a, b) => a.name.localeCompare(b.name))
-                          .map((c) => ({ value: c.id, label: c.name })),
-                    ]}
-                    placeholder="Uncategorized"
-                  />
-                </div>
+                <CategoryField
+                  type={form.type}
+                  categories={categories}
+                  categoryId={form.category_id}
+                  onCategoryChange={(v) => setForm({ ...form, category_id: v })}
+                  splits={form.splits}
+                  onSplitsChange={(splits) => setForm({ ...form, splits })}
+                  total={form.amount}
+                />
                 <div className="space-y-1">
                   <Label>Notes</Label>
                   <Input
@@ -419,6 +455,8 @@ export default function TransactionsPage() {
           {exportError}
         </div>
       )}
+
+      <QuickAddBar />
 
       {/* Filter Bar */}
       <Card>
@@ -663,7 +701,9 @@ function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlight
     expense_account_id: tx.expense_account_id ?? "",
     category_id: tx.category_id ?? "none",
     notes: tx.notes ?? "",
+    splits: tx.splits.map((s) => ({ category_id: s.category_id ?? "", amount: String(s.amount) })),
   });
+  const [ruleOpen, setRuleOpen] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [editOverrideOpen, setEditOverrideOpen] = useState(false);
   const [pendingEditPayload, setPendingEditPayload] = useState<TransactionUpdateInput | null>(null);
@@ -691,7 +731,7 @@ function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlight
       type: editForm.type,
       account_id: editForm.account_id,
       notes: editForm.notes || null,
-      category_id: editForm.category_id !== "none" && editForm.category_id ? editForm.category_id : null,
+      ...categoryPayload(editForm),
       transfer_account_id: editForm.type === "transfer" && editForm.transfer_account_id ? editForm.transfer_account_id : null,
       expense_account_id: (editForm.type === "expense" || editForm.type === "income") && editForm.expense_account_id ? editForm.expense_account_id : null,
       ...(override ? { once_per_month_override: override } : {}),
@@ -723,6 +763,10 @@ function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlight
     if (!editForm.account_id) { setEditError("Asset account is required."); return; }
     if (editForm.type === "transfer" && !editForm.transfer_account_id) { setEditError("To asset account is required for transfers."); return; }
     if (editForm.type === "transfer" && editForm.transfer_account_id === editForm.account_id) { setEditError("From and To accounts must be different."); return; }
+    if (!isPaired && editForm.type !== "transfer" && editForm.splits.length > 0) {
+      const problem = splitError(editForm.amount, editForm.splits);
+      if (problem) { setEditError(problem); return; }
+    }
     await submitEditPayload(buildEditPayload());
   }
 
@@ -751,7 +795,22 @@ function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlight
           </div>
         )}
       </td>
-      <td className="px-4 py-3 text-muted-foreground">{tx.category?.name ?? "—"}</td>
+      <td className="px-4 py-3 text-muted-foreground">
+        {isSplit(tx) ? (
+          <div data-testid="split-indicator">
+            <Badge variant="outline" className="text-xs">Split · {tx.splits.length}</Badge>
+            <div className="mt-0.5 text-xs space-y-0.5">
+              {tx.splits.map((s) => (
+                <div key={s.id} className="whitespace-nowrap">
+                  {s.category?.name ?? "Uncategorized"} {formatCurrency(s.amount)}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          tx.category?.name ?? "—"
+        )}
+      </td>
       <td className="px-4 py-3 text-muted-foreground">{accountName}</td>
       <td className="px-4 py-3">
         <Badge
@@ -802,7 +861,7 @@ function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlight
                     </div>
                     <div className="space-y-1">
                       <Label>Type</Label>
-                      <Select disabled={isPaired} value={editForm.type} onValueChange={(v) => setEditForm({ ...editForm, type: v as TransactionType, transfer_account_id: v !== "transfer" ? "" : editForm.transfer_account_id })}>
+                      <Select disabled={isPaired} value={editForm.type} onValueChange={(v) => setEditForm({ ...editForm, type: v as TransactionType, splits: [], transfer_account_id: v !== "transfer" ? "" : editForm.transfer_account_id })}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="expense">Expense</SelectItem>
@@ -871,21 +930,17 @@ function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlight
                       />
                     </div>
                   )}
-                  <div className="space-y-1">
-                    <Label>Category</Label>
-                    <SearchableSelect
-                      disabled={isPairedTransferLeg}
-                      value={editForm.category_id}
-                      onValueChange={(v) => setEditForm({ ...editForm, category_id: v })}
-                      options={[
-                        { value: "none", label: "Uncategorized" },
-                        ...categories
-                          .filter((c) => c.type === editForm.type)
-                          .map((c) => ({ value: c.id, label: c.name })),
-                      ]}
-                      placeholder="Uncategorized"
-                    />
-                  </div>
+                  <CategoryField
+                    type={editForm.type}
+                    categories={categories}
+                    categoryId={editForm.category_id}
+                    onCategoryChange={(v) => setEditForm({ ...editForm, category_id: v })}
+                    splits={editForm.splits}
+                    onSplitsChange={(splits) => setEditForm({ ...editForm, splits })}
+                    total={editForm.amount}
+                    disabled={isPairedTransferLeg}
+                    allowSplit={!isPaired}
+                  />
                   <div className="space-y-1">
                     <Label>Notes</Label>
                     <Input
@@ -907,6 +962,30 @@ function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlight
               </form>
             </DialogContent>
           </Dialog>
+          {!tx.transfer_account_id && tx.description && (
+            <>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                title="Create rule from this transaction"
+                aria-label="Create rule from this transaction"
+                onClick={() => setRuleOpen(true)}
+              >
+                <Wand2 className="h-4 w-4" />
+              </Button>
+              <RuleDialog
+                open={ruleOpen}
+                onOpenChange={setRuleOpen}
+                initial={{
+                  match_type: "contains",
+                  pattern: tx.description,
+                  category_id: tx.category_id ?? "",
+                  expense_account_id: tx.expense_account_id,
+                }}
+              />
+            </>
+          )}
           <Button variant="ghost" size="icon" onClick={onDelete} className="h-8 w-8 text-muted-foreground hover:text-destructive">
             <Trash2 className="h-4 w-4" />
           </Button>

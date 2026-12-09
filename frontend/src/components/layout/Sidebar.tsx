@@ -13,6 +13,7 @@ import {
   Wallet,
   ShoppingCart,
   Tag,
+  Wand2,
   ChevronLeft,
   Moon,
   Sun,
@@ -55,6 +56,7 @@ const ACCOUNTS: NavItem[] = [
   { to: "/accounts", label: "Asset Accounts", icon: Wallet },
   { to: "/expense-accounts", label: "Expense Accounts", icon: ShoppingCart },
   { to: "/categories", label: "Categories", icon: Tag },
+  { to: "/rules", label: "Rules", icon: Wand2 },
 ];
 
 interface SidebarProps {

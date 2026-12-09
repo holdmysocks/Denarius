@@ -21,7 +21,8 @@ from app.models.mortgage_detail import MortgageDetail
 from app.models.monthly_budget_total import MonthlyBudgetTotal
 from app.models.net_worth_snapshot import NetWorthSnapshot
 from app.models.recurring_item import RecurringItem, RecurringType, RecurringFrequency
-from app.models.transaction import Transaction, TransactionType
+from app.models.transaction import Transaction, TransactionSplit, TransactionType
+from app.models.transaction_rule import MATCH_TYPES, TransactionRule
 from app.models.user import User
 from app.models.app_setting import AppSetting
 from app.models.shortcut_settings import ShortcutSettings
@@ -57,6 +58,7 @@ IMPORT_LIST_SECTIONS = (
     "mortgage_details",
     "net_worth_snapshots",
     "extra_expenses",
+    "transaction_rules",
     "transactions",
 )
 
@@ -280,6 +282,28 @@ async def export_data(
             }
             for c in cats
         ]
+        # Auto-categorisation rules travel with the categories they assign.
+        result = await db.execute(
+            select(TransactionRule)
+            .where(TransactionRule.deleted_at.is_(None))
+            .order_by(TransactionRule.priority, TransactionRule.created_at)
+        )
+        export["transaction_rules"] = [
+            {
+                "id": str(r.id),
+                "name": r.name,
+                "match_type": r.match_type,
+                "pattern": r.pattern,
+                "amount_min": str(r.amount_min) if r.amount_min is not None else None,
+                "amount_max": str(r.amount_max) if r.amount_max is not None else None,
+                "category_id": str(r.category_id),
+                "account_id": str(r.account_id) if r.account_id else None,
+                "expense_account_id": str(r.expense_account_id) if r.expense_account_id else None,
+                "priority": r.priority,
+                "is_enabled": r.is_enabled,
+            }
+            for r in result.scalars().all()
+        ]
 
     if include_accounts:
         result = await db.execute(
@@ -499,6 +523,15 @@ async def export_data(
                 "notes": t.notes,
                 "date": t.date.isoformat(),
                 "is_hidden": t.is_hidden,
+                "splits": [
+                    {
+                        "category_id": str(s.category_id) if s.category_id else None,
+                        "category_name": s.category.name if s.category else None,
+                        "amount": str(s.amount),
+                        "notes": s.notes,
+                    }
+                    for s in t.splits
+                ],
             }
             for t in txns
         ]
@@ -1123,6 +1156,67 @@ async def import_data(
         imported["extra_expenses"] = imp
         skipped["extra_expenses"] = skp
 
+    async def _mapped_id(old_id, id_map, model) -> uuid.UUID | None:
+        """Resolve an exported id through this import's map, else to a live row with that id."""
+        if not old_id:
+            return None
+        if old_id in id_map:
+            return id_map[old_id]
+        source = _parse_source_uuid(old_id)
+        if source is None:
+            return None
+        found = await db.scalar(select(model.id).where(model.id == source, model.deleted_at.is_(None)))
+        return found
+
+    # ---- Auto-categorisation rules ----
+    if "transaction_rules" in data:
+        imp = skp = 0
+        for item in data["transaction_rules"]:
+            savepoint = await db.begin_nested()
+            try:
+                source_id = _parse_source_uuid(item.get("id"))
+                if source_id is not None and await db.get(TransactionRule, source_id):
+                    skp += 1
+                    continue
+                category_id = await _mapped_id(item.get("category_id"), cat_map, Category)
+                if category_id is None:
+                    errors.append(f"Rule '{item.get('pattern', '?')}': category not found, skipping")
+                    skp += 1
+                    continue
+                match_type = item.get("match_type", "contains")
+                if match_type not in MATCH_TYPES:
+                    raise ValueError(f"unknown match type '{match_type}'")
+                pattern = str(item["pattern"]).strip()
+                if not pattern:
+                    raise ValueError("pattern is blank")
+                db.add(
+                    TransactionRule(
+                        id=source_id,
+                        name=item.get("name"),
+                        match_type=match_type,
+                        pattern=pattern[:255],
+                        amount_min=Decimal(item["amount_min"]) if item.get("amount_min") is not None else None,
+                        amount_max=Decimal(item["amount_max"]) if item.get("amount_max") is not None else None,
+                        category_id=category_id,
+                        account_id=await _mapped_id(item.get("account_id"), acc_map, Account),
+                        expense_account_id=await _mapped_id(
+                            item.get("expense_account_id"), ea_map, ExpenseAccount
+                        ),
+                        priority=int(item.get("priority", 0)),
+                        is_enabled=bool(item.get("is_enabled", True)),
+                    )
+                )
+                await db.flush()
+                imp += 1
+            except Exception as e:
+                await savepoint.rollback()
+                errors.append(f"Rule '{item.get('pattern', '?')}': {e}")
+            finally:
+                if savepoint.is_active:
+                    await savepoint.commit()
+        imported["transaction_rules"] = imp
+        skipped["transaction_rules"] = skp
+
     # ---- Transactions ----
     if "transactions" in data:
         imp = skp = 0
@@ -1286,6 +1380,22 @@ async def import_data(
                     date=txn_date,
                     is_hidden=item.get("is_hidden", False),
                 )
+                split_rows = []
+                for index, part in enumerate(item.get("splits") or []):
+                    split_rows.append(
+                        TransactionSplit(
+                            category_id=await _mapped_id(part.get("category_id"), cat_map, Category),
+                            amount=Decimal(part["amount"]),
+                            notes=part.get("notes"),
+                            sort_order=index,
+                        )
+                    )
+                if split_rows:
+                    if sum((row.amount for row in split_rows), Decimal("0")) != amount:
+                        raise ValueError("split amounts do not add up to the transaction amount")
+                    # A split transaction carries its categories on the splits.
+                    new_t.category_id = None
+                new_t.splits = split_rows
                 db.add(new_t)
                 await db.flush()
                 transaction_key = str(item.get("id", new_t.id))

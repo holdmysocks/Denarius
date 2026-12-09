@@ -29,7 +29,7 @@ from app.schemas.budget import (
     MonthlyTargetSet,
 )
 from app.services import budget_sync
-from app.services.spending import sum_spending
+from app.services.spending import ALLOCATED_CATEGORY_ID, sum_spending
 from app.utils.date_utils import first_of_month
 
 router = APIRouter(prefix="/budgets", tags=["budgets"])
@@ -51,7 +51,7 @@ async def _budgets_with_spent(month: date, db: AsyncSession) -> list[BudgetWithS
     out = []
     for b in budgets:
         actual_spent = await sum_spending(
-            db, month_start, month_end, Transaction.category_id == b.category_id
+            db, month_start, month_end, ALLOCATED_CATEGORY_ID == b.category_id
         )
         remaining = b.amount - actual_spent
         out.append(BudgetWithSpent(
@@ -135,11 +135,11 @@ async def budget_summary(
     budgeted_category_ids = [b.category_id for b in items]
     if budgeted_category_ids:
         untracked_filter = or_(
-            Transaction.category_id.is_(None),
-            Transaction.category_id.not_in(budgeted_category_ids),
+            ALLOCATED_CATEGORY_ID.is_(None),
+            ALLOCATED_CATEGORY_ID.not_in(budgeted_category_ids),
         )
     else:
-        untracked_filter = Transaction.category_id == None
+        untracked_filter = ALLOCATED_CATEGORY_ID.is_(None)
     uncategorized_spent = float(
         await sum_spending(db, month_start, month_end, untracked_filter)
     )

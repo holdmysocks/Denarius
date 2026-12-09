@@ -220,6 +220,9 @@ class ExportSerializationTests(unittest.IsolatedAsyncioTestCase):
             notes=None,
             date=date(2026, 7, 10),
             is_hidden=True,
+            splits=[
+                SimpleNamespace(category_id=None, category=None, amount=Decimal("5.00"), notes="part"),
+            ],
         )
         db = SimpleNamespace(
             execute=AsyncMock(
@@ -257,6 +260,10 @@ class ExportSerializationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["transactions"][0]["recurring_item_id"], str(recurring_id))
         self.assertEqual(payload["transactions"][0]["paired_transaction_id"], str(paired_id))
         self.assertTrue(payload["transactions"][0]["is_hidden"])
+        self.assertEqual(
+            payload["transactions"][0]["splits"],
+            [{"category_id": None, "category_name": None, "amount": "5.00", "notes": "part"}],
+        )
 
     def test_dashboard_preferences_use_portable_lists_and_remap_account_ids(self):
         old_id = str(uuid.uuid4())

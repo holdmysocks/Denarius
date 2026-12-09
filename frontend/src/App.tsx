@@ -17,6 +17,7 @@ const SettingsPage = lazy(() => import("@/pages/settings/SettingsPage"));
 const AccountsPage = lazy(() => import("@/pages/AccountsPage"));
 const ExpenseAccountsPage = lazy(() => import("@/pages/ExpenseAccountsPage"));
 const CategoriesPage = lazy(() => import("@/pages/CategoriesPage"));
+const RulesPage = lazy(() => import("@/pages/RulesPage"));
 
 export default function App() {
   return (
@@ -35,6 +36,7 @@ export default function App() {
             <Route path="/accounts" element={<AccountsPage />} />
             <Route path="/expense-accounts" element={<ExpenseAccountsPage />} />
             <Route path="/categories" element={<CategoriesPage />} />
+            <Route path="/rules" element={<RulesPage />} />
             <Route path="/transactions" element={<TransactionsPage />} />
             <Route path="/budgets" element={<BudgetsPage />} />
             <Route path="/recurring" element={<RecurringPage />} />
