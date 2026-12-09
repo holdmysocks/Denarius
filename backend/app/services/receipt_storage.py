@@ -140,7 +140,14 @@ def new_stored_filename() -> str:
 
 def stored_path(stored_filename: str) -> Path:
     """Resolve a stored filename, refusing anything that is not a bare name."""
-    if Path(stored_filename).name != stored_filename or stored_filename in ("", ".", ".."):
+    # Check both separators explicitly: on Linux a backslash is an ordinary
+    # filename character, so Path().name alone would let "..\x.jpg" through.
+    if (
+        "/" in stored_filename
+        or "\\" in stored_filename
+        or Path(stored_filename).name != stored_filename
+        or stored_filename in ("", ".", "..")
+    ):
         raise ValueError("Invalid stored filename")
     return receipts_dir() / stored_filename
 
