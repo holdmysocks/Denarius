@@ -37,8 +37,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -71,7 +71,7 @@ jobs:
           access_token=$(python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' <<< "$tokens")
           curl --fail --silent -X POST http://127.0.0.1:8000/api/v1/auth/claim-admin -H "Authorization: Bearer $access_token" > /tmp/admin.json
           curl --fail --silent http://127.0.0.1:8000/api/v1/system/jobs -H "Authorization: Bearer $access_token" > /tmp/jobs.json
-          python -c 'import json; assert {job["id"] for job in json.load(open("/tmp/jobs.json"))} == {"auto_post_recurring", "budget_rollover", "net_worth_snapshot"}'
+          python -c 'import json; ids = {job["id"] for job in json.load(open("/tmp/jobs.json"))}; assert ids == {"auto_post_recurring", "budget_rollover", "net_worth_snapshot", "push_alerts"}, ids'
           kill "$server_pid"
           wait "$server_pid" || true
           trap - EXIT
@@ -88,8 +88,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
           cache: npm
