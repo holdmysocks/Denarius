@@ -24,6 +24,45 @@ export interface TransactionOut {
   account_color: string | null;
   expense_account_name: string | null;
   expense_account_color: string | null;
+  /** Empty unless the transaction is split across categories. */
+  splits: TransactionSplitOut[];
+}
+
+export interface TransactionSplitOut {
+  id: string;
+  category_id: string | null;
+  amount: number;
+  notes: string | null;
+  category: CategoryOut | null;
+}
+
+export interface TransactionSplitInput {
+  category_id: string;
+  amount: number;
+  notes?: string | null;
+}
+
+/** A previously used description with what it was last filed under. */
+export interface PayeeSuggestion {
+  description: string;
+  type: TransactionType;
+  category_id: string | null;
+  account_id: string;
+  expense_account_id: string | null;
+  last_used: string;
+}
+
+export function isSplit(transaction: Pick<TransactionOut, "splits">): boolean {
+  return (transaction.splits?.length ?? 0) > 0;
+}
+
+/**
+ * What is left to allocate, in cents (0 = the parts add up). Compared in
+ * cents so 0.1 + 0.2 style float drift never rejects a correct split.
+ */
+export function splitRemainingCents(total: number, parts: number[]): number {
+  const cents = (value: number) => Math.round((Number.isFinite(value) ? value : 0) * 100);
+  return cents(total) - parts.reduce((sum, part) => sum + cents(part), 0);
 }
 
 type TransactionIdentity = Pick<
@@ -69,6 +108,8 @@ export interface TransactionCreateInput {
   notes?: string | null;
   date: string;
   once_per_month_override?: OncePerMonthOverride;
+  /** Two or more parts summing to amount; category_id must then be null. [] removes a split. */
+  splits?: TransactionSplitInput[];
 }
 
 export type TransactionUpdateInput = Partial<TransactionCreateInput>;
@@ -107,6 +148,21 @@ export function useTransactions(params?: TransactionQueryParams) {
   return useQuery<TransactionPagedResponse>({
     queryKey: ["transactions", params],
     queryFn: () => api.get<TransactionPagedResponse>("/transactions", { params }).then((r) => r.data),
+  });
+}
+
+/** Recent distinct payees matching `search` (all recent ones when blank). */
+export function usePayees(search: string, enabled = true) {
+  const q = search.trim();
+  return useQuery<PayeeSuggestion[]>({
+    queryKey: ["transactions", "payees", q],
+    queryFn: () =>
+      api
+        .get<PayeeSuggestion[]>("/transactions/payees", { params: q ? { q } : {} })
+        .then((r) => r.data),
+    enabled,
+    staleTime: 30_000,
+    placeholderData: (previous) => previous,
   });
 }
 
