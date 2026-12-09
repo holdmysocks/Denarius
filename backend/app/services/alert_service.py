@@ -61,7 +61,7 @@ async def collect_alerts(db: AsyncSession, today: date) -> list[Alert]:
             kind="bill",
             message=PushMessage(
                 title=f"{item.name} is {wording}",
-                body=f"{_money(item.amount)} · {item.next_due_date.strftime('%b %-d')}",
+                body=f"{_money(item.amount)} · {item.next_due_date.strftime('%b')} {item.next_due_date.day}",
                 url="/recurring",
                 tag=f"bill-{item.id}",
             ),

@@ -37,7 +37,10 @@ class SubscriptionTests(unittest.IsolatedAsyncioTestCase):
         await self.db.execute(delete(PushSubscription))
         await self.db.execute(delete(SubscriptionDismissal))
         await self.db.execute(delete(Budget))
-        await self.db.execute(RecurringItem.__table__.update().values(is_active=False))
+        # Soft-delete, not just deactivate: paused items still suppress suggestions by name.
+        await self.db.execute(
+            RecurringItem.__table__.update().values(is_active=False, deleted_at=datetime.now(timezone.utc))
+        )
         await self.db.execute(
             Transaction.__table__.update()
             .where(Transaction.deleted_at.is_(None))
@@ -208,6 +211,9 @@ class SubscriptionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(ctx.exception.status_code, 409)
         await self.db.rollback()
+        # Rollback expires loaded rows; reload the ones the next request body reads.
+        await self.db.refresh(self.account)
+        await self.db.refresh(self.user)
         self.assertEqual(len(await self._suggestions()), 1)  # nothing was created or linked
 
         out = await router.create_from_suggestion(self._create_body(s.key), db=self.db, current_user=self.user)
