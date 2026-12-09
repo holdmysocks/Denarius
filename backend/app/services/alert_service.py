@@ -20,6 +20,7 @@ from app.models.recurring_item import RecurringItem, RecurringType
 from app.models.user import User
 from app.routers.budgets import _budgets_with_spent
 from app.services.push_service import PushMessage, send_to_user
+from app.services.subscription_service import price_increase_alerts
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,9 @@ async def collect_alerts(db: AsyncSession, today: date) -> list[Alert]:
     from app.services.planning_data import low_balance_alerts
 
     alerts.extend(await low_balance_alerts(db, today))
+    # Price increases on bills and subscriptions follow the bill toggle.
+    for key, message in await price_increase_alerts(db, today):
+        alerts.append(Alert(key=key, kind="bill", message=message))
     return alerts
 
 

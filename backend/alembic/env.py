@@ -32,6 +32,7 @@ from app.models import (  # noqa: F401
     transaction_rule,
     attachment,
     planning,
+    subscription_dismissal,
 )
 
 config = context.config

@@ -41,6 +41,8 @@ import { useCategories, type CategoryOut } from "@/api/categories";
 import { useExpenseAccounts } from "@/api/expenseAccounts";
 import { formatCurrency, formatDate, todayString, cn } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settingsStore";
+import { driftByItem, useSubscriptionOverview, useSubscriptionSuggestions, type PriceDrift } from "@/api/subscriptions";
+import InsightsTab, { DriftBadge, DriftDetail } from "@/pages/recurring/InsightsTab";
 
 const FREQUENCY_LABELS: Record<RecurringFrequency, string> = {
   weekly: "Weekly",
@@ -186,6 +188,8 @@ function RecurringTab({
   const { data: accounts = [] } = useAccounts();
   const { data: categories = [] } = useCategories();
   const { data: expenseAccounts = [] } = useExpenseAccounts();
+  const { data: overview } = useSubscriptionOverview();
+  const drifts = type === "income" ? new Map<string, PriceDrift>() : driftByItem(overview);
 
   const createRecurring = useCreateRecurring();
   const deleteRecurring = useDeleteRecurring();
@@ -355,6 +359,7 @@ function RecurringTab({
             <RecurringCard
               key={item.id}
               item={item}
+              drift={drifts.get(item.id)}
               onEdit={() => openEdit(item)}
               onDelete={() => { setDeleteId(item.id); setDeleteOpen(true); }}
               onMarkPaid={() => {
@@ -710,11 +715,13 @@ function RecurringTab({
 
 function RecurringCard({
   item,
+  drift,
   onEdit,
   onDelete,
   onMarkPaid,
 }: {
   item: RecurringItemOut;
+  drift?: PriceDrift;
   onEdit: () => void;
   onDelete: () => void;
   onMarkPaid: () => void;
@@ -735,6 +742,7 @@ function RecurringCard({
       <CardHeader className="pb-2">
         <div className="flex items-start justify-between gap-2">
           <CardTitle className="text-sm font-semibold leading-snug">{item.name}</CardTitle>
+          {drift && <DriftBadge drift={drift} className="ml-auto" />}
           {isPaid ? (
             <Badge variant="outline" className="border-emerald-500 bg-emerald-50 text-emerald-700 text-xs shrink-0">
               Paid
@@ -789,6 +797,7 @@ function RecurringCard({
             {paid} of {expected} {actionLabel} this month
           </div>
         )}
+        {drift && <DriftDetail itemId={item.id} drift={drift} />}
         <div className="flex items-center gap-2 pt-1">
           <Button
             size="sm"
@@ -836,7 +845,7 @@ function RecurringCard({
   );
 }
 
-const VALID_TABS = ["subscription", "bill", "income"] as const;
+const VALID_TABS = ["subscription", "bill", "income", "insights"] as const;
 type RecurringTabValue = (typeof VALID_TABS)[number];
 
 export default function RecurringPage() {
@@ -845,6 +854,10 @@ export default function RecurringPage() {
 
   // Honor /recurring?tab=<value> when arriving from the global search.
   // Fires once per navigation; param is cleared after consumption.
+  const { data: insightsOverview } = useSubscriptionOverview();
+  const { data: insightsSuggestions } = useSubscriptionSuggestions();
+  const insightsCount = (insightsOverview?.drift_count ?? 0) + (insightsSuggestions?.length ?? 0);
+
   const consumedTab = useRef(false);
   useEffect(() => {
     if (consumedTab.current) return;
@@ -879,6 +892,12 @@ export default function RecurringPage() {
           <TabsTrigger value="subscription">Subscriptions</TabsTrigger>
           <TabsTrigger value="bill">Bills</TabsTrigger>
           <TabsTrigger value="income">Income</TabsTrigger>
+          <TabsTrigger value="insights" className="gap-1.5">
+            Insights
+            {insightsCount > 0 && (
+              <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">{insightsCount}</Badge>
+            )}
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="subscription" className="mt-4">
           <RecurringTab type="subscription" label="Subscriptions" />
@@ -888,6 +907,9 @@ export default function RecurringPage() {
         </TabsContent>
         <TabsContent value="income" className="mt-4">
           <RecurringTab type="income" label="Income" />
+        </TabsContent>
+        <TabsContent value="insights" className="mt-4">
+          <InsightsTab />
         </TabsContent>
       </Tabs>
     </div>

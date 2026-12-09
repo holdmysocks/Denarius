@@ -19,4 +19,5 @@ from . import (  # noqa: F401
     transaction_rule,
     attachment,
     planning,
+    subscription_dismissal,
 )
