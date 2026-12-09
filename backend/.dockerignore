@@ -24,3 +24,6 @@ venv
 .vscode
 .idea
 *.log
+
+# Receipt images (a named volume in Docker)
+receipts

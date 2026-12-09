@@ -110,6 +110,7 @@ Backups are stored in `./backups/` as compressed SQL files. Filenames include a 
 - The `backup-cron` service runs `pg_dump` daily at 02:00
 - `backup-cron` is the sole automatic backup owner; the backend retains only the manual backup API
 - Backups are retained for `BACKUP_RETAIN_DAYS` days (default: 30)
+- Receipt images are mirrored from the `denarius_receipts` volume into `./backups/receipts/` by the same job (only new files are copied). A receipt deleted in the app is dropped from the mirror once it is older than `BACKUP_RETAIN_DAYS`.
 
 ### Manual Backup
 ```bash
@@ -130,6 +131,23 @@ ls ./backups/
 gunzip -c ./backups/db-2025-01-01_02-00-00.sql.gz | \
   docker compose exec -T postgres psql -U denarius -d denarius
 ```
+
+### Restoring receipt images
+The database backup holds the receipt records; the images are separate files. To restore them, copy the mirror back into the volume:
+```bash
+docker compose cp ./backups/receipts/. backend:/app/receipts/
+```
+The manual backup API (`POST /api/v1/system/backup`) dumps the database only; run `backup.sh` in `backup-cron` (above) to mirror receipts on demand.
+
+## Receipt capture
+
+**Transactions → Scan receipt** takes a photo (or picks an image) and opens the Add Transaction form pre-filled with the total, date and merchant read from it. The photo is attached to the saved transaction and shown by a receipt icon in the list.
+
+- Text is read **on your server** by Tesseract inside the backend container. Nothing is sent to an outside service.
+- Images are stored in the `denarius_receipts` Docker volume, re-encoded as JPEG with location/camera metadata removed and downscaled to at most 2000 px.
+- JPEG, PNG, WebP and HEIC photos up to `RECEIPT_MAX_UPLOAD_MB` are accepted. PDFs are not.
+- Only English is installed. For other languages add `tesseract-ocr-<lang>` to `backend/Dockerfile` and set `RECEIPT_OCR_LANGUAGES` (e.g. `eng+spa`).
+- Updating an existing install needs no manual steps: the volume and the database table are created on the first start after the update.
 
 ## Development
 
@@ -190,6 +208,8 @@ All variables are optional. The two secrets (`POSTGRES_PASSWORD` and `JWT_SECRET
 | `ALLOWED_ORIGINS` | `http://localhost:9723` | Extra origins allowed to call the API from another address (comma-separated). Not needed for the addresses you open Denarius on |
 | `APP_PORT` | `9723` | Host port for the web UI |
 | `BACKUP_RETAIN_DAYS` | `30` | Days to keep backup files |
+| `RECEIPT_MAX_UPLOAD_MB` | `15` | Largest receipt photo accepted (the bundled nginx allows 20 MB request bodies) |
+| `RECEIPT_OCR_LANGUAGES` | `eng` | Tesseract languages used to read receipts, `+`-separated; each needs its language pack in the backend image |
 | `VAPID_SUBJECT` | _first admin's email_ | Contact sent to push services with each notification (`mailto:…` or `https://host`) |
 
 ## Architecture
