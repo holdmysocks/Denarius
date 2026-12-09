@@ -24,6 +24,7 @@ from app.models.shortcut_settings import ShortcutSettings
 from app.models.transaction import Transaction, TransactionType
 from app.models.user import User
 from app.schemas.money import MAX_MONEY
+from app.services import rule_service
 from app.utils.security import hash_refresh_token
 
 API_KEY_PREFIX = "dnr_"
@@ -296,6 +297,36 @@ async def resolve_account(value: str | None, plan: ShortcutPlan, db: AsyncSessio
         status_code=400,
         detail=f"Pick a default {plan.txn_type.value} account in Denarius settings, under Shortcuts.",
     )
+
+
+async def resolve_entry(
+    account_name: str | None,
+    category_name: str | None,
+    description: str | None,
+    amount: Decimal,
+    plan: ShortcutPlan,
+    db: AsyncSession,
+) -> tuple[Account, Category | None, uuid.UUID | None]:
+    """Account, category and expense account for a shortcut entry.
+
+    A category or account named in the shortcut always wins. Otherwise the
+    auto-categorisation rules are tried first; without a matching rule this
+    falls back to the guess from past transactions and the defaults.
+    """
+    match = None
+    if _is_auto(category_name):
+        match = await rule_service.find_match(db, description, amount, plan.txn_type)
+
+    account = None
+    if match is not None and match.account_id and not (account_name or "").strip():
+        account = next((a for a in await shortcut_accounts(db) if a.id == match.account_id), None)
+    if account is None:
+        account = await resolve_account(account_name, plan, db)
+
+    if match is not None:
+        category = await db.get(Category, match.category_id)
+        return account, category, match.expense_account_id
+    return account, await resolve_category(category_name, description, plan, db), None
 
 
 async def resolve_category(

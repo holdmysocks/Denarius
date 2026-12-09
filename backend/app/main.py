@@ -17,7 +17,7 @@ from app.rate_limit import limiter
 from app.routers import (
     auth, accounts, expense_accounts, mortgage, transactions, categories,
     budgets, recurring, networth, reports, dashboard, users, system, forecast,
-    shortcuts, notifications,
+    shortcuts, notifications, rules,
 )
 from app.routers import export as export_router_module
 from app.scheduler.setup import start_scheduler, stop_scheduler
@@ -151,6 +151,7 @@ app.include_router(expense_accounts.router, prefix=PREFIX)
 app.include_router(mortgage.router, prefix=PREFIX)
 app.include_router(transactions.router, prefix=PREFIX)
 app.include_router(categories.router, prefix=PREFIX)
+app.include_router(rules.router, prefix=PREFIX)
 app.include_router(budgets.router, prefix=PREFIX)
 app.include_router(recurring.router, prefix=PREFIX)
 app.include_router(forecast.router, prefix=PREFIX)

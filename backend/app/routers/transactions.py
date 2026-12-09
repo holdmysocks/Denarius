@@ -16,10 +16,20 @@ from app.dependencies import get_current_user, get_db
 from app.models.account import Account
 from app.models.category import Category, CategoryType
 from app.models.expense_account import ExpenseAccount
-from app.models.transaction import Transaction, TransactionType
+from app.models.transaction import Transaction, TransactionSplit, TransactionType
 from app.services.balance_lock import lock_accounts
 from app.models.user import User
-from app.schemas.transaction import BulkDeleteRequest, TransactionCreate, TransactionOut, TransactionUpdate
+from app.schemas.transaction import (
+    BulkDeleteRequest,
+    PayeeSuggestion,
+    SplitIn,
+    TransactionCreate,
+    TransactionOut,
+    TransactionUpdate,
+    validate_splits,
+)
+from app.services import rule_service
+from app.services.spending import has_category
 from app.services.recurring_service import (
     detach_recurring,
     find_and_attach_recurring,
@@ -28,6 +38,9 @@ from app.services.recurring_service import (
 from app.utils.pagination import PagedResponse
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
+
+# Request fields that are not Transaction columns.
+_NON_COLUMN_FIELDS = {"once_per_month_override", "splits"}
 
 
 def _signed_effect(txn_type: TransactionType, amount: Decimal) -> Decimal:
@@ -149,7 +162,7 @@ async def _check_once_per_month_transaction(
         else month_start.replace(month=month_start.month + 1)
     )
     q = select(Transaction).where(
-        Transaction.category_id == category_id,
+        has_category(category_id),
         Transaction.date >= month_start,
         Transaction.date < month_end,
         Transaction.deleted_at == None,
@@ -165,6 +178,41 @@ async def _check_once_per_month_transaction(
             detail=f"Category '{cat.name}' is marked once-per-month and already has a transaction this month.",
             headers={"X-Conflict": "once_per_month"},
         )
+
+
+async def _build_splits(
+    splits: list[SplitIn],
+    transaction_type: TransactionType,
+    db: AsyncSession,
+) -> list[TransactionSplit]:
+    """Validate split categories and return the rows to store."""
+    expected_type = CategoryType(transaction_type.value)
+    result = await db.execute(
+        select(Category).where(
+            Category.id.in_({s.category_id for s in splits}),
+            Category.deleted_at == None,
+        )
+    )
+    categories = {c.id: c for c in result.scalars().all()}
+    rows = []
+    for index, split in enumerate(splits):
+        category = categories.get(split.category_id)
+        if category is None:
+            raise HTTPException(status_code=400, detail="Split category not found")
+        if category.type != expected_type:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Split category type must be {expected_type.value} for this transaction",
+            )
+        rows.append(
+            TransactionSplit(
+                category_id=split.category_id,
+                amount=split.amount,
+                notes=(split.notes or "").strip() or None,
+                sort_order=index,
+            )
+        )
+    return rows
 
 
 @router.get("", response_model=PagedResponse[TransactionOut])
@@ -185,7 +233,8 @@ async def list_transactions(
     if account_id:
         q = q.where(Transaction.account_id == account_id)
     if category_id:
-        q = q.where(Transaction.category_id == category_id)
+        # Includes transactions with a split in this category.
+        q = q.where(has_category(category_id))
     if type:
         q = _filter_by_effective_type(q, type)
     if search:
@@ -212,6 +261,17 @@ async def create_transaction(
     current_user: User = Depends(get_current_user),
 ):
     override = data.once_per_month_override
+    # No category given: let the auto-categorisation rules fill it in (and the
+    # expense account, if the rule names one and none was chosen).
+    if data.category_id is None and not data.splits and data.type != TransactionType.transfer:
+        match = await rule_service.find_match(db, data.description, data.amount, data.type)
+        if match is not None:
+            data = data.model_copy(
+                update={
+                    "category_id": match.category_id,
+                    "expense_account_id": data.expense_account_id or match.expense_account_id,
+                }
+            )
     account = await _validate_transaction_references(
         account_id=data.account_id,
         category_id=data.category_id,
@@ -236,8 +296,14 @@ async def create_transaction(
             detail="Destination account is only valid for transfers",
         )
     await _check_once_per_month_transaction(data.category_id, data.date, db, override=override)
+    split_rows = await _build_splits(data.splits, data.type, db) if data.splits else []
+    for row in split_rows:
+        await _check_once_per_month_transaction(row.category_id, data.date, db, override=override)
 
-    txn = Transaction(**data.model_dump(exclude={"once_per_month_override"}), created_by=current_user.id)
+    txn = Transaction(**data.model_dump(exclude=_NON_COLUMN_FIELDS), created_by=current_user.id)
+    # The balance below moves once, by the total; splits only say which
+    # categories that total belongs to.
+    txn.splits = split_rows
     db.add(txn)
 
     await lock_accounts(
@@ -271,11 +337,62 @@ async def create_transaction(
     # Auto-match to a recurring item if one is configured for this transaction.
     # extra_payment skips matching (standalone payment, don't advance next_due_date).
     # next_month_payment runs matching so the recurring item advances an extra cycle.
-    if override != "extra_payment" and not data.model_dump(exclude={"once_per_month_override"}).get("recurring_item_id"):
+    if override != "extra_payment" and not data.model_dump(exclude=_NON_COLUMN_FIELDS).get("recurring_item_id"):
         await find_and_attach_recurring(txn, db)
 
     await db.commit()
     return await _get_or_404(txn.id, db)
+
+
+@router.get("/payees", response_model=list[PayeeSuggestion])
+async def list_payees(
+    q: Optional[str] = Query(None, max_length=255),
+    limit: int = Query(8, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Distinct recent descriptions with the category and account last used.
+
+    Each payee is represented by its most recent transaction, preferring one
+    that has a category so the suggestion can pre-fill it.
+    """
+    key = func.lower(func.trim(Transaction.description))
+    latest = (
+        select(
+            func.trim(Transaction.description).label("description"),
+            Transaction.type,
+            Transaction.category_id,
+            Transaction.account_id,
+            Transaction.expense_account_id,
+            Transaction.date.label("last_used"),
+            Transaction.created_at,
+        )
+        .where(
+            Transaction.deleted_at == None,
+            Transaction.is_hidden != True,
+            Transaction.transfer_account_id == None,
+            Transaction.paired_transaction_id == None,
+            func.trim(Transaction.description) != "",
+        )
+        .distinct(key)
+        .order_by(
+            key,
+            Transaction.category_id.is_(None),
+            Transaction.date.desc(),
+            Transaction.created_at.desc(),
+        )
+    )
+    term = (q or "").strip()
+    if term:
+        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        latest = latest.where(Transaction.description.ilike(f"%{escaped}%", escape="\\"))
+    latest = latest.subquery()
+    result = await db.execute(
+        select(latest)
+        .order_by(latest.c.last_used.desc(), latest.c.created_at.desc())
+        .limit(limit)
+    )
+    return [PayeeSuggestion.model_validate(row, from_attributes=True) for row in result.all()]
 
 
 @router.get("/export")
@@ -294,7 +411,8 @@ async def export_transactions(
     if account_id:
         q = q.where(Transaction.account_id == account_id)
     if category_id:
-        q = q.where(Transaction.category_id == category_id)
+        # Includes transactions with a split in this category.
+        q = q.where(has_category(category_id))
     if expense_account_id:
         q = q.where(Transaction.expense_account_id == expense_account_id)
     if type:
@@ -312,13 +430,24 @@ async def export_transactions(
     writer = csv.writer(output)
     writer.writerow(["Date", "Type", "Description", "Amount", "Category"])
     for t in transactions:
-        writer.writerow([
-            t.date.isoformat(),
-            _effective_transaction_type(t).value,
-            t.description or "",
-            str(t.amount),
-            t.category.name if t.category else "",
-        ])
+        # A split transaction is written as one row per category so the CSV
+        # still adds up by category; a category filter keeps only its share.
+        if t.splits:
+            lines = [
+                (s.amount, s.category.name if s.category else "")
+                for s in t.splits
+                if not category_id or s.category_id == category_id
+            ]
+        else:
+            lines = [(t.amount, t.category.name if t.category else "")]
+        for amount, category_name in lines:
+            writer.writerow([
+                t.date.isoformat(),
+                _effective_transaction_type(t).value,
+                t.description or "",
+                str(amount),
+                category_name,
+            ])
     output.seek(0)
 
     return StreamingResponse(
@@ -397,6 +526,32 @@ async def update_transaction(
         else txn.expense_account_id
     )
     new_type = data.type if "type" in update_fields else txn.type
+    new_amount = data.amount if "amount" in update_fields else txn.amount
+
+    # Splits: None = leave as they are, [] = remove, list = replace.
+    new_splits = (data.splits or []) if "splits" in update_fields else None
+    if new_splits:
+        if txn.paired_transaction_id is not None:
+            raise HTTPException(status_code=400, detail="Transfers and linked payments cannot be split")
+        if "category_id" in update_fields and data.category_id is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="A split transaction cannot also have a single category",
+            )
+        try:
+            validate_splits(new_splits, new_amount)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        new_category_id = None
+    elif new_splits is None and txn.splits:
+        if new_category_id is not None:
+            # Choosing a single category replaces the split.
+            new_splits = []
+        elif new_amount != old_amount or new_type != old_type:
+            raise HTTPException(
+                status_code=400,
+                detail="This transaction is split; update its splits to match the new amount or type.",
+            )
     # Transfer pairs are stored as income/expense legs; their category must still
     # be a transfer category when either leg is edited.
     reference_type = TransactionType.transfer if is_transfer_pair else new_type
@@ -414,8 +569,11 @@ async def update_transaction(
             "Transfer account",
         )
 
-    for field, value in data.model_dump(exclude_unset=True, exclude={"once_per_month_override"}).items():
+    for field, value in data.model_dump(exclude_unset=True, exclude=_NON_COLUMN_FIELDS).items():
         setattr(txn, field, value)
+    if new_splits is not None:
+        txn.category_id = new_category_id
+        txn.splits = await _build_splits(new_splits, new_type, db) if new_splits else []
 
     if old_type != txn.type and (
         old_type == TransactionType.transfer or txn.type == TransactionType.transfer
@@ -432,6 +590,11 @@ async def update_transaction(
         )
 
     await _check_once_per_month_transaction(txn.category_id, txn.date, db, exclude_txn_id=txn.id, override=override)
+    if new_splits:
+        for row in txn.splits:
+            await _check_once_per_month_transaction(
+                row.category_id, txn.date, db, exclude_txn_id=txn.id, override=override
+            )
 
     amount_delta = txn.amount - old_amount
 
@@ -561,6 +724,9 @@ async def _get_or_404(transaction_id: uuid.UUID, db: AsyncSession) -> Transactio
         select(Transaction)
         .options(selectinload(Transaction.category), selectinload(Transaction.recurring_item), selectinload(Transaction.account), selectinload(Transaction.expense_account))
         .where(Transaction.id == transaction_id, Transaction.deleted_at == None)
+        # Refresh relationships (category, splits and their categories) that
+        # were assigned in this session before the commit.
+        .execution_options(populate_existing=True)
     )
     txn = result.scalar_one_or_none()
     if not txn:

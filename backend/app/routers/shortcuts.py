@@ -329,8 +329,9 @@ async def shortcut_add(
 
         amount = shortcut_service.parse_amount(body.amount)
         description = (body.description or "").strip()[:255] or None
-        account = await shortcut_service.resolve_account(body.account, plan, db)
-        category = await shortcut_service.resolve_category(body.category, description, plan, db)
+        account, category, expense_account_id = await shortcut_service.resolve_entry(
+            body.account, body.category, description, amount, plan, db
+        )
 
         # Reuse the normal create path so balances, once-per-month rules and
         # recurring-bill matching behave exactly as in the app.
@@ -338,6 +339,7 @@ async def shortcut_add(
             TransactionCreate(
                 account_id=account.id,
                 category_id=category.id if category else None,
+                expense_account_id=expense_account_id,
                 amount=amount,
                 type=txn_type,
                 description=description,
