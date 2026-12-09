@@ -29,6 +29,10 @@ from app.models import (  # noqa: F401
     transaction, budget, recurring_item,
     net_worth_snapshot, refresh_token, extra_expense,
     api_key, shortcut_settings, push_subscription,
+    transaction_rule,
+    attachment,
+    planning,
+    subscription_dismissal,
 )
 
 config = context.config

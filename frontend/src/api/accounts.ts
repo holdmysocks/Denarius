@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "./client";
+import { invalidateDerivedFigures } from "./invalidate";
 import type { MortgageCreateInput } from "./mortgage";
 
 export type AccountType =
@@ -86,7 +87,10 @@ export function useCreateAccount() {
   const qc = useQueryClient();
   return useMutation<AccountOut, Error, AccountCreateInput>({
     mutationFn: (data) => api.post<AccountOut>("/accounts", data).then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: accountsKeys.all }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: accountsKeys.all });
+      invalidateDerivedFigures(qc);
+    },
   });
 }
 
@@ -96,6 +100,7 @@ export function useUpdateAccount(id: string) {
     mutationFn: (data) => api.put<AccountOut>(`/accounts/${id}`, data).then((r) => r.data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: accountsKeys.all });
+      invalidateDerivedFigures(qc);
       qc.invalidateQueries({ queryKey: accountsKeys.detail(id) });
     },
   });
@@ -107,6 +112,7 @@ export function useUpdateBalance(id: string) {
     mutationFn: (balance) => api.put<AccountOut>(`/accounts/${id}/balance`, { balance }).then((r) => r.data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: accountsKeys.all });
+      invalidateDerivedFigures(qc);
       qc.invalidateQueries({ queryKey: ["networth"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
@@ -119,6 +125,7 @@ export function useRecalculateBalance() {
   return useMutation<AccountOut, Error, string>({
     mutationFn: (id) => api.post<AccountOut>(`/accounts/${id}/recalculate`).then((r) => r.data),
     onSuccess: (_data, id) => {
+      invalidateDerivedFigures(qc);
       qc.invalidateQueries({ queryKey: accountsKeys.all });
       qc.invalidateQueries({ queryKey: accountsKeys.detail(id) });
       qc.invalidateQueries({ queryKey: ["networth"] });
@@ -133,7 +140,10 @@ export function useDeleteAccount(id: string) {
     mutationFn: async () => {
       await api.delete<void>(`/accounts/${id}`);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: accountsKeys.all }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: accountsKeys.all });
+      invalidateDerivedFigures(qc);
+    },
   });
 }
 

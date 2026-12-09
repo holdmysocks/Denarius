@@ -17,9 +17,11 @@ from app.rate_limit import limiter
 from app.routers import (
     auth, accounts, expense_accounts, mortgage, transactions, categories,
     budgets, recurring, networth, reports, dashboard, users, system, forecast,
-    shortcuts, notifications,
+    shortcuts, notifications, rules, receipts,
+    funds, cashflow, scenarios,
 )
 from app.routers import export as export_router_module
+from app.routers import subscriptions
 from app.scheduler.setup import start_scheduler, stop_scheduler
 
 logging.basicConfig(level=logging.INFO)
@@ -107,7 +109,7 @@ _is_production = settings.ENVIRONMENT == "production"
 app = FastAPI(
     title="Denarius",
     description="Self-hosted personal finance tracker API",
-    version="1.2.0",
+    version="1.3.0",
     docs_url=None if _is_production else "/api/docs",
     redoc_url=None if _is_production else "/api/redoc",
     openapi_url=None if _is_production else "/api/openapi.json",
@@ -151,6 +153,7 @@ app.include_router(expense_accounts.router, prefix=PREFIX)
 app.include_router(mortgage.router, prefix=PREFIX)
 app.include_router(transactions.router, prefix=PREFIX)
 app.include_router(categories.router, prefix=PREFIX)
+app.include_router(rules.router, prefix=PREFIX)
 app.include_router(budgets.router, prefix=PREFIX)
 app.include_router(recurring.router, prefix=PREFIX)
 app.include_router(forecast.router, prefix=PREFIX)
@@ -161,4 +164,9 @@ app.include_router(users.router, prefix=PREFIX)
 app.include_router(system.router, prefix=PREFIX)
 app.include_router(shortcuts.router, prefix=PREFIX)
 app.include_router(notifications.router, prefix=PREFIX)
+app.include_router(receipts.router, prefix=PREFIX)
+app.include_router(funds.router, prefix=PREFIX)
+app.include_router(cashflow.router, prefix=PREFIX)
+app.include_router(scenarios.router, prefix=PREFIX)
+app.include_router(subscriptions.router, prefix=PREFIX)
 app.include_router(export_router_module.router, prefix=PREFIX)

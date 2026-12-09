@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import api from "./client";
+import { invalidateDerivedFigures } from "./invalidate";
 
 export type RecurringType = "subscription" | "bill" | "income";
 export type RecurringFrequency =
@@ -111,7 +112,10 @@ export function useCreateRecurring() {
   const qc = useQueryClient();
   return useMutation<RecurringItemOut, Error, RecurringCreateInput>({
     mutationFn: (data) => api.post<RecurringItemOut>("/recurring", data).then((r) => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["recurring"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["recurring"] });
+      invalidateDerivedFigures(qc);
+    },
   });
 }
 
@@ -121,6 +125,7 @@ export function useUpdateRecurring(id: string) {
     mutationFn: (data) => api.put<RecurringItemOut>(`/recurring/${id}`, data).then((r) => r.data),
     onSuccess: async (updatedItem) => {
       patchRecurringItem(qc, updatedItem);
+      invalidateDerivedFigures(qc);
       await qc.refetchQueries({ queryKey: ["recurring"] });
     },
   });
@@ -132,7 +137,10 @@ export function useDeleteRecurring() {
     mutationFn: async (id) => {
       await api.delete<void>(`/recurring/${id}`);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["recurring"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["recurring"] });
+      invalidateDerivedFigures(qc);
+    },
   });
 }
 
@@ -143,6 +151,7 @@ export function useMarkPaid() {
       api.post<RecurringItemOut>(`/recurring/${id}/mark-paid`, data).then((r) => r.data),
     onSuccess: (updatedItem) => {
       patchRecurringItem(qc, updatedItem);
+      invalidateDerivedFigures(qc);
       qc.invalidateQueries({ queryKey: ["recurring"] });
       qc.invalidateQueries({ queryKey: ["transactions"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
@@ -160,6 +169,7 @@ export function useMarkPaidNoTransaction() {
       api.post<RecurringItemOut>(`/recurring/${id}/mark-paid-no-transaction`, data).then((r) => r.data),
     onSuccess: (updatedItem) => {
       patchRecurringItem(qc, updatedItem);
+      invalidateDerivedFigures(qc);
       qc.invalidateQueries({ queryKey: ["recurring"] });
       qc.invalidateQueries({ queryKey: ["recurring", "summary"] });
     },

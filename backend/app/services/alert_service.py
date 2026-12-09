@@ -20,6 +20,7 @@ from app.models.recurring_item import RecurringItem, RecurringType
 from app.models.user import User
 from app.routers.budgets import _budgets_with_spent
 from app.services.push_service import PushMessage, send_to_user
+from app.services.subscription_service import price_increase_alerts
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,7 @@ _BILL_STAGES = {1: ("tomorrow", "due tomorrow"), 0: ("today", "due today"), -1: 
 @dataclass(frozen=True)
 class Alert:
     key: str
-    kind: str  # "bill" | "budget"
+    kind: str  # "bill" | "budget" | "low_balance"
     message: PushMessage
 
 
@@ -60,7 +61,7 @@ async def collect_alerts(db: AsyncSession, today: date) -> list[Alert]:
             kind="bill",
             message=PushMessage(
                 title=f"{item.name} is {wording}",
-                body=f"{_money(item.amount)} · {item.next_due_date.strftime('%b %-d')}",
+                body=f"{_money(item.amount)} · {item.next_due_date.strftime('%b')} {item.next_due_date.day}",
                 url="/recurring",
                 tag=f"bill-{item.id}",
             ),
@@ -82,6 +83,14 @@ async def collect_alerts(db: AsyncSession, today: date) -> list[Alert]:
                 tag=f"budget-{budget.id}",
             ),
         ))
+
+    # Imported here: planning_data imports this module for ``Alert``.
+    from app.services.planning_data import low_balance_alerts
+
+    alerts.extend(await low_balance_alerts(db, today))
+    # Price increases on bills and subscriptions follow the bill toggle.
+    for key, message in await price_increase_alerts(db, today):
+        alerts.append(Alert(key=key, kind="bill", message=message))
     return alerts
 
 
@@ -107,6 +116,7 @@ async def send_pending_alerts(db: AsyncSession, today: date) -> int:
         wanted = [
             a for a in alerts
             if (a.kind == "bill" and user.push_bills) or (a.kind == "budget" and user.push_budgets)
+            or (a.kind == "low_balance" and user.push_low_balance)
         ]
         if not wanted:
             continue

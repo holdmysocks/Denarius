@@ -136,7 +136,7 @@ function PushCard() {
     }
   }
 
-  function setPref(field: "push_bills" | "push_budgets", value: boolean) {
+  function setPref(field: "push_bills" | "push_budgets" | "push_low_balance", value: boolean) {
     if (!settings) return;
     setError(null);
     updateSettings.mutate(
@@ -225,6 +225,17 @@ function PushCard() {
               <Switch
                 checked={settings.push_budgets}
                 onCheckedChange={(v) => setPref("push_budgets", v)}
+                disabled={updateSettings.isPending}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="font-medium">Low balance ahead</p>
+                <p className="text-xs text-muted-foreground">When an account is projected to drop below the threshold you set on the Calendar page.</p>
+              </div>
+              <Switch
+                checked={settings.push_low_balance ?? true}
+                onCheckedChange={(v) => setPref("push_low_balance", v)}
                 disabled={updateSettings.isPending}
               />
             </div>

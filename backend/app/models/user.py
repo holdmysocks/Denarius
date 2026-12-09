@@ -28,3 +28,4 @@ class User(Base, UUIDMixin, TimestampMixin):
     # Which push notifications this user wants on their devices.
     push_bills: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
     push_budgets: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")
+    push_low_balance: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="true")

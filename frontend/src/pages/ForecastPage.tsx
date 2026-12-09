@@ -38,6 +38,7 @@ import {
   type ExtraExpenseOut,
   type ForecastGroup,
 } from "@/api/forecast";
+import ScenarioPanel from "@/components/ScenarioPanel";
 import { formatCurrency, cn } from "@/lib/utils";
 
 type Period = "monthly" | "yearly";
@@ -351,6 +352,8 @@ export default function ForecastPage() {
           ))}
         </div>
       </div>
+
+      <ScenarioPanel />
 
       {/* Budget inclusion toggle */}
       <Card>

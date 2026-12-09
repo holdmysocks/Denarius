@@ -81,6 +81,10 @@ jobs:
         run: python -c "import app.main"
       - name: Validate Docker Compose configuration
         run: docker compose -f ../docker-compose.yml config --quiet
+      - name: Build Docker images
+        run: docker compose -f ../docker-compose.yml build
+      - name: Check Tesseract is in the backend image
+        run: docker compose -f ../docker-compose.yml run --rm --no-deps --entrypoint tesseract backend --version
 
   frontend:
     runs-on: ubuntu-latest

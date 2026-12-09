@@ -265,6 +265,25 @@ def _types_compatible(txn: Transaction, item: RecurringItem) -> bool:
     return txn.type == expected
 
 
+def _split_rows(txn: Transaction) -> list:
+    """The transaction's splits, without triggering a lazy load."""
+    return list(getattr(txn, "__dict__", {}).get("splits") or [])
+
+
+def _paid_amount(txn: Transaction, item: RecurringItem) -> Decimal:
+    """What ``txn`` paid towards ``item``.
+
+    For a split transaction that is the part filed under the item's category
+    (the Rent share of a Rent + Utilities payment), otherwise the whole amount.
+    """
+    shares = [
+        s.amount
+        for s in _split_rows(txn)
+        if item.category_id is not None and s.category_id == item.category_id
+    ]
+    return sum(shares, Decimal("0")) if shares else txn.amount
+
+
 def _attach_to_item(txn: Transaction, item: RecurringItem) -> None:
     """Link a transaction to a recurring item and advance its tracking fields."""
     # The session runs with autoflush disabled, so a freshly added transaction
@@ -275,7 +294,7 @@ def _attach_to_item(txn: Transaction, item: RecurringItem) -> None:
     txn.recurring_item_id = item.id
     item.next_due_date = advance_by_frequency(item.next_due_date, item.frequency)
     item.last_paid_date = txn.date
-    item.last_paid_amount = txn.amount
+    item.last_paid_amount = _paid_amount(txn, item)
     item.last_paid_transaction_id = txn.id
 
 
@@ -287,6 +306,10 @@ async def find_and_attach_recurring(txn: Transaction, db: AsyncSession) -> Recur
       If the transaction has a category that is marked once_per_month, find the
       active recurring item for that category and link immediately (no keyword/amount
       check needed — the category constraint is already explicit user intent).
+      A split transaction has no category of its own, so its split categories
+      are used instead, in split order. A transaction links to one recurring
+      item only, so the first split with a matching item wins and that item
+      advances once.
 
     Pass 2 — keyword + amount match (auto_match items only):
       Fallback for transactions without a once_per_month category. Requires
@@ -296,21 +319,31 @@ async def find_and_attach_recurring(txn: Transaction, db: AsyncSession) -> Recur
     """
     # Pass 1: category-first for once_per_month categories
     if txn.category_id:
+        category_ids = [txn.category_id]
+    else:
+        category_ids = list(
+            dict.fromkeys(s.category_id for s in _split_rows(txn) if s.category_id)
+        )
+    if category_ids:
         stmt = (
             select(RecurringItem)
             .join(Category, RecurringItem.category_id == Category.id)
             .where(
-                RecurringItem.category_id == txn.category_id,
+                RecurringItem.category_id.in_(category_ids),
                 RecurringItem.is_active == True,
                 RecurringItem.deleted_at == None,
                 Category.once_per_month == True,
                 Category.deleted_at == None,
             )
         )
-        cat_match = (await db.execute(stmt)).scalar_one_or_none()
-        if cat_match and _types_compatible(txn, cat_match):
-            _attach_to_item(txn, cat_match)
-            return cat_match
+        by_category = {}
+        for candidate in (await db.execute(stmt)).scalars().all():
+            by_category.setdefault(candidate.category_id, candidate)
+        for category_id in category_ids:
+            cat_match = by_category.get(category_id)
+            if cat_match and _types_compatible(txn, cat_match):
+                _attach_to_item(txn, cat_match)
+                return cat_match
 
     # Pass 2: keyword + amount matching (requires auto_match=True)
     result = await db.execute(
@@ -461,6 +494,7 @@ async def update_recurring_item(
         )
     )
     if is_current_payment:
+        paid = _paid_amount(txn, item)
         item.last_paid_date = txn.date
-        item.last_paid_amount = txn.amount
-        item.amount = txn.amount
+        item.last_paid_amount = paid
+        item.amount = paid

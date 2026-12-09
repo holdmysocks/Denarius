@@ -9,8 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.dependencies import get_current_user, get_db
 from app.models.account import Account, AccountType
 from app.models.category import Category
-from app.models.transaction import Transaction, TransactionType
+from app.models.transaction import Transaction, TransactionSplit, TransactionType
 from app.models.user import User
+from app.services.spending import ALLOCATED_AMOUNT, ALLOCATED_CATEGORY_ID, with_allocations
 from app.schemas.report import CashFlowReport, MonthlyIncomeExpense, MonthlyTrend, SpendingByCategory
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -29,9 +30,12 @@ async def spending_by_category(
             Category.id,
             Category.name,
             Category.color,
-            func.sum(Transaction.amount).label("total"),
+            func.sum(ALLOCATED_AMOUNT).label("total"),
         )
-        .join(Transaction, Transaction.category_id == Category.id)
+        .select_from(Transaction)
+        .outerjoin(TransactionSplit, TransactionSplit.transaction_id == Transaction.id)
+        # Each split is reported under its own category.
+        .join(Category, Category.id == ALLOCATED_CATEGORY_ID)
         .join(Account, Transaction.account_id == Account.id)
         .where(
             Transaction.type == TransactionType.expense,
@@ -41,7 +45,7 @@ async def spending_by_category(
             Account.type.not_in(_liability_types),
         )
         .group_by(Category.id, Category.name, Category.color)
-        .order_by(func.sum(Transaction.amount).desc())
+        .order_by(func.sum(ALLOCATED_AMOUNT).desc())
     )
     if start_date:
         q = q.where(Transaction.date >= start_date)
@@ -133,7 +137,9 @@ async def monthly_trend(
         select(
             year.label("year"),
             month.label("month"),
-            func.sum(Transaction.amount).label("total"),
+            # With a category filter the query is joined to splits, so only
+            # that category's share of a split transaction is counted.
+            func.sum(ALLOCATED_AMOUNT if category_id else Transaction.amount).label("total"),
         )
         .join(Account, Transaction.account_id == Account.id)
         .where(
@@ -148,7 +154,7 @@ async def monthly_trend(
         .limit(months)
     )
     if category_id:
-        q = q.where(Transaction.category_id == category_id)
+        q = with_allocations(q).where(ALLOCATED_CATEGORY_ID == category_id)
     result = await db.execute(q)
     rows = reversed(result.all())
     return [
