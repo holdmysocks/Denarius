@@ -109,7 +109,7 @@ _is_production = settings.ENVIRONMENT == "production"
 app = FastAPI(
     title="Denarius",
     description="Self-hosted personal finance tracker API",
-    version="1.2.0",
+    version="1.3.0",
     docs_url=None if _is_production else "/api/docs",
     redoc_url=None if _is_production else "/api/redoc",
     openapi_url=None if _is_production else "/api/openapi.json",

@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import type { CategoryOut } from "@/api/categories";
-import { emptySplitRow, splitRemaining, type SplitRow } from "@/lib/splits";
+import { emptySplitRow, splitRemaining, splitStatus, type SplitRow } from "@/lib/splits";
 import { cn, formatCurrency } from "@/lib/utils";
 
 interface SplitEditorProps {
@@ -18,6 +18,7 @@ interface SplitEditorProps {
 /** Divide one transaction's total across several categories. */
 export function SplitEditor({ total, type, categories, rows, onChange }: SplitEditorProps) {
   const remaining = splitRemaining(total, rows);
+  const status = splitStatus(total, rows);
   const options = categories
     .filter((c) => c.type === type)
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -75,16 +76,23 @@ export function SplitEditor({ total, type, categories, rows, onChange }: SplitEd
           Add split
         </Button>
         <span
+          data-testid="split-status"
           className={cn(
             "text-xs",
-            remaining === 0 ? "text-emerald-600" : "text-destructive",
+            status.kind === "complete"
+              ? "text-emerald-600"
+              : status.kind === "incomplete"
+                ? "text-muted-foreground"
+                : "text-destructive",
           )}
         >
-          {remaining === 0
+          {status.kind === "complete"
             ? "Fully allocated"
-            : remaining > 0
-              ? `${formatCurrency(remaining / 100)} left to allocate`
-              : `${formatCurrency(-remaining / 100)} over the total`}
+            : status.kind === "incomplete"
+              ? status.hint
+              : status.kind === "short"
+                ? `${formatCurrency(status.cents / 100)} left to allocate`
+                : `${formatCurrency(status.cents / 100)} over the total`}
         </span>
       </div>
     </div>

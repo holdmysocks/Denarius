@@ -170,7 +170,11 @@ async def create_from_suggestion(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Create a recurring item from a suggestion and link its past payments to it."""
+    """Create a recurring item from a suggestion.
+
+    Past payments stay unlinked (see ``subscription_service.record_accepted``);
+    the item takes over the last payment's date and amount.
+    """
     suggestion = await _suggestion_or_404(data.key, db)
     await _validate_recurring_references(
         account_id=data.account_id,
@@ -183,7 +187,7 @@ async def create_from_suggestion(
     item = RecurringItem(**data.model_dump(exclude={"key"}), created_by=current_user.id)
     db.add(item)
     await db.flush()
-    await subscription_service.link_history(db, item, suggestion.candidate)
+    await subscription_service.record_accepted(db, item, suggestion.candidate)
     await db.commit()
     await db.refresh(item)
     return await _build_single_out(item, db)

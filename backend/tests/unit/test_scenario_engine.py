@@ -130,7 +130,7 @@ class AdjustmentTests(unittest.TestCase):
         self.assertEqual(occurrences(before, TODAY, self.end), [date(2027, 1, 31), date(2027, 2, 28)])
         self.assertEqual(
             occurrences(after, TODAY, self.end),
-            [date(2027, 3, 31), date(2027, 4, 30), date(2027, 5, 31), date(2027, 6, 30)],
+            [date(2027, 3, 28), date(2027, 4, 28), date(2027, 5, 28), date(2027, 6, 28)],
         )
 
     def test_split_before_the_first_date_keeps_the_whole_flow(self):
@@ -148,7 +148,7 @@ class AdjustmentTests(unittest.TestCase):
         self.assertEqual(
             amounts,
             [(date(2027, 1, 31), D("3000")), (date(2027, 2, 28), D("3000")),
-             (date(2027, 3, 31), D("3500")), (date(2027, 4, 30), D("3500"))],
+             (date(2027, 3, 28), D("3500")), (date(2027, 4, 28), D("3500"))],
         )
 
     def test_change_on_an_expense_keeps_it_an_outflow(self):

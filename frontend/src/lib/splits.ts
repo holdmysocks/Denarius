@@ -18,6 +18,26 @@ export function splitRemaining(total: string, rows: SplitRow[]): number {
   return splitRemainingCents(toNumber(total), rows.map((row) => toNumber(row.amount)));
 }
 
+export type SplitStatus =
+  /** The total is positive, every row has a positive amount and they add up. */
+  | { kind: "complete" }
+  /** Nothing meaningful to report yet: no total, or the sum fits but a row is still blank. */
+  | { kind: "incomplete"; hint: string }
+  | { kind: "short"; cents: number }
+  | { kind: "over"; cents: number };
+
+/** Where the allocation stands, for the editor's running status line. */
+export function splitStatus(total: string, rows: SplitRow[]): SplitStatus {
+  if (toNumber(total) <= 0) return { kind: "incomplete", hint: "Enter the transaction amount first" };
+  const remaining = splitRemaining(total, rows);
+  if (remaining > 0) return { kind: "short", cents: remaining };
+  if (remaining < 0) return { kind: "over", cents: -remaining };
+  if (rows.some((row) => toNumber(row.amount) <= 0)) {
+    return { kind: "incomplete", hint: "Enter an amount for every split" };
+  }
+  return { kind: "complete" };
+}
+
 /** Why the split cannot be saved yet, or null when it is valid. */
 export function splitError(total: string, rows: SplitRow[]): string | null {
   if (rows.length < 2) return "A split needs at least two categories.";

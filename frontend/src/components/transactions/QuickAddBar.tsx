@@ -5,12 +5,14 @@ import { useAccounts } from "@/api/accounts";
 import { useCategories } from "@/api/categories";
 import { useRuleMatch } from "@/api/rules";
 import { useCreateTransaction, usePayees } from "@/api/transactions";
-import { parseQuickAdd } from "@/lib/quickAdd";
+import { localeIsDayFirst, parseQuickAdd } from "@/lib/quickAdd";
 import { useDebounced } from "@/lib/useDebounced";
 import { cn, formatCurrency, formatDate, todayString } from "@/lib/utils";
 import { useSettingsStore } from "@/store/settingsStore";
 
 const LAST_ACCOUNT_KEY = "denarius.quickAdd.lastAccount";
+// No date-format setting exists, so "12/08" is read the way the browser locale writes dates.
+const DAY_FIRST = localeIsDayFirst();
 
 function Field({ label, value, hint, muted }: { label: string; value: string; hint?: string; muted?: boolean }) {
   return (
@@ -52,7 +54,7 @@ export function QuickAddBar({ className }: { className?: string }) {
 
   const today = todayString(timezone);
   const parsed = useMemo(
-    () => parseQuickAdd(text, { categories, accounts, today }),
+    () => parseQuickAdd(text, { categories, accounts, today, dayFirst: DAY_FIRST }),
     [text, categories, accounts, today],
   );
 

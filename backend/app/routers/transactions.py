@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from app.dependencies import get_current_user, get_db
 from app.models.account import Account
+from app.models.attachment import Attachment
 from app.models.category import Category, CategoryType
 from app.models.expense_account import ExpenseAccount
 from app.models.transaction import Transaction, TransactionSplit, TransactionType
@@ -28,7 +29,7 @@ from app.schemas.transaction import (
     TransactionUpdate,
     validate_splits,
 )
-from app.services import rule_service
+from app.services import receipt_storage, rule_service
 from app.services.spending import has_category
 from app.services.recurring_service import (
     detach_recurring,
@@ -142,19 +143,18 @@ async def _validate_transaction_references(
     return account
 
 
-async def _check_once_per_month_transaction(
+async def _once_per_month_conflict(
     category_id: uuid.UUID | None,
     txn_date: date,
     db: AsyncSession,
     exclude_txn_id: uuid.UUID | None = None,
-    override: str | None = None,
-) -> None:
-    """Raise 409 if category is once_per_month and a transaction already exists this month, unless overridden."""
-    if not category_id or override:
-        return
+) -> Category | None:
+    """The once_per_month category that already has a transaction in the month of ``txn_date``, if any."""
+    if not category_id:
+        return None
     cat = await db.get(Category, category_id)
     if not cat or not cat.once_per_month:
-        return
+        return None
     month_start = txn_date.replace(day=1)
     month_end = (
         month_start.replace(year=month_start.year + 1, month=1, day=1)
@@ -172,7 +172,21 @@ async def _check_once_per_month_transaction(
     # Overrides (extra_payment / next_month_payment) can legitimately leave more
     # than one row in the month, so only ask whether any row exists.
     existing = (await db.execute(q.limit(1))).scalars().first()
-    if existing:
+    return cat if existing else None
+
+
+async def _check_once_per_month_transaction(
+    category_id: uuid.UUID | None,
+    txn_date: date,
+    db: AsyncSession,
+    exclude_txn_id: uuid.UUID | None = None,
+    override: str | None = None,
+) -> None:
+    """Raise 409 if category is once_per_month and a transaction already exists this month, unless overridden."""
+    if not category_id or override:
+        return
+    cat = await _once_per_month_conflict(category_id, txn_date, db, exclude_txn_id)
+    if cat is not None:
         raise HTTPException(
             status_code=409,
             detail=f"Category '{cat.name}' is marked once-per-month and already has a transaction this month.",
@@ -265,6 +279,15 @@ async def create_transaction(
     # expense account, if the rule names one and none was chosen).
     if data.category_id is None and not data.splits and data.type != TransactionType.transfer:
         match = await rule_service.find_match(db, data.description, data.amount, data.type)
+        # The user did not pick this category, so a once-per-month conflict is
+        # not theirs to resolve: save the transaction uncategorised instead of
+        # answering 409. A category they chose is still checked below.
+        if (
+            match is not None
+            and not override
+            and await _once_per_month_conflict(match.category_id, data.date, db) is not None
+        ):
+            match = None
         if match is not None:
             data = data.model_copy(
                 update={
@@ -392,7 +415,47 @@ async def list_payees(
         .order_by(latest.c.last_used.desc(), latest.c.created_at.desc())
         .limit(limit)
     )
-    return [PayeeSuggestion.model_validate(row, from_attributes=True) for row in result.all()]
+    suggestions = [PayeeSuggestion.model_validate(row, from_attributes=True) for row in result.all()]
+    return await _drop_unusable_references(suggestions, db)
+
+
+async def _live_ids(db: AsyncSession, model, ids: set, *conditions) -> set:
+    if not ids:
+        return set()
+    result = await db.execute(
+        select(model.id).where(model.id.in_(ids), model.deleted_at == None, *conditions)
+    )
+    return set(result.scalars().all())
+
+
+async def _drop_unusable_references(
+    suggestions: list[PayeeSuggestion], db: AsyncSession
+) -> list[PayeeSuggestion]:
+    """Blank a suggested category or account that can no longer be used.
+
+    History keeps pointing at soft-deleted categories and deleted or inactive
+    accounts; pre-filling one would make the save fail with "not found".
+    """
+    categories = await _live_ids(
+        db, Category, {s.category_id for s in suggestions if s.category_id}
+    )
+    accounts = await _live_ids(
+        db, Account, {s.account_id for s in suggestions if s.account_id}, Account.is_active == True
+    )
+    expense_accounts = await _live_ids(
+        db,
+        ExpenseAccount,
+        {s.expense_account_id for s in suggestions if s.expense_account_id},
+        ExpenseAccount.is_active == True,
+    )
+    for s in suggestions:
+        if s.category_id not in categories:
+            s.category_id = None
+        if s.account_id not in accounts:
+            s.account_id = None
+        if s.expense_account_id not in expense_accounts:
+            s.expense_account_id = None
+    return suggestions
 
 
 @router.get("/export")
@@ -590,7 +653,9 @@ async def update_transaction(
         )
 
     await _check_once_per_month_transaction(txn.category_id, txn.date, db, exclude_txn_id=txn.id, override=override)
-    if new_splits:
+    # Splits are checked when they are replaced and also when only the date
+    # moves, which can carry existing splits into a month that is already used.
+    if txn.splits and (new_splits or txn.date != old_date):
         for row in txn.splits:
             await _check_once_per_month_transaction(
                 row.category_id, txn.date, db, exclude_txn_id=txn.id, override=override
@@ -660,8 +725,9 @@ async def delete_transaction(
 ):
     now = datetime.now(timezone.utc)
     txn = await _get_or_404(transaction_id, db)
-    await _reverse_balance_and_delete(txn, db, now)
+    receipt_files = await _reverse_balance_and_delete(txn, db, now)
     await db.commit()
+    _remove_receipt_files(receipt_files)
 
 
 @router.post("/bulk-delete", status_code=204)
@@ -674,16 +740,46 @@ async def bulk_delete(
     result = await db.execute(
         select(Transaction).where(Transaction.id.in_(data.ids), Transaction.deleted_at == None)
     )
+    receipt_files: list[str] = []
     for txn in result.scalars().all():
         if txn.deleted_at is not None:
             # Already soft-deleted as the counterpart of a transfer processed earlier
             continue
-        await _reverse_balance_and_delete(txn, db, now)
+        receipt_files += await _reverse_balance_and_delete(txn, db, now)
     await db.commit()
+    _remove_receipt_files(receipt_files)
 
 
-async def _reverse_balance_and_delete(txn: Transaction, db: AsyncSession, now: datetime) -> None:
-    """Reverse the account balance effect of a transaction and soft-delete it."""
+async def _soft_delete_receipts(
+    transaction_ids: list[uuid.UUID], db: AsyncSession, now: datetime
+) -> list[str]:
+    """Soft-delete the receipts of deleted transactions; return their files."""
+    result = await db.execute(
+        select(Attachment).where(
+            Attachment.transaction_id.in_(transaction_ids),
+            Attachment.deleted_at == None,
+        )
+    )
+    filenames = []
+    for attachment in result.scalars().all():
+        attachment.deleted_at = now
+        filenames.append(attachment.stored_filename)
+    return filenames
+
+
+def _remove_receipt_files(filenames: list[str]) -> None:
+    """Call only after the commit, so a rollback never leaves a record without
+    its image. delete_file ignores a missing file and logs other failures."""
+    for filename in filenames:
+        receipt_storage.delete_file(filename)
+
+
+async def _reverse_balance_and_delete(txn: Transaction, db: AsyncSession, now: datetime) -> list[str]:
+    """Reverse the account balance effect of a transaction and soft-delete it.
+
+    Its receipts are soft-deleted with it. Returns their stored filenames for
+    the caller to remove from disk once the commit has succeeded.
+    """
     await detach_recurring(txn, db)
 
     paired = (
@@ -717,6 +813,9 @@ async def _reverse_balance_and_delete(txn: Transaction, db: AsyncSession, now: d
         account.current_balance += txn.amount
     elif txn.type == TransactionType.income:
         account.current_balance -= txn.amount
+
+    deleted_ids = [txn.id] + ([paired.id] if paired is not None else [])
+    return await _soft_delete_receipts(deleted_ids, db, now)
 
 
 async def _get_or_404(transaction_id: uuid.UUID, db: AsyncSession) -> Transaction:

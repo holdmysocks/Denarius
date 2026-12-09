@@ -180,19 +180,21 @@ class SubscriptionTests(unittest.IsolatedAsyncioTestCase):
             await router.ignore_suggestion(SuggestionKeyIn(key="nope|monthly"), db=self.db, current_user=self.user)
         self.assertEqual(ctx.exception.status_code, 404)
 
-    async def test_create_from_suggestion_links_history_and_clears_it(self):
+    async def test_create_from_suggestion_clears_it_without_linking_history(self):
         txns = await self._history()
         (s,) = await self._suggestions()
         out = await router.create_from_suggestion(
             self._create_body(s.key, category_id=self.category.id), db=self.db, current_user=self.user
         )
         self.assertEqual(out.last_paid_date, txns[0].date)
-        self.assertEqual(out.last_paid_transaction_id, txns[0].id)
+        self.assertIsNone(out.last_paid_transaction_id)
+        # History is not linked: deleting an old payment must never rewind the due date.
         linked = (
             await self.db.execute(select(Transaction.id).where(Transaction.recurring_item_id == out.id))
         ).scalars().all()
-        self.assertEqual(set(linked), {t.id for t in txns})
+        self.assertEqual(linked, [])
         self.assertEqual(await self._suggestions(), [])
+        self.assertEqual(await router.list_dismissals(db=self.db, current_user=self.user), [])
         overview = await self._overview()
         self.assertEqual([i.id for i in overview.items], [out.id])
         self.assertIsNone(overview.items[0].drift)

@@ -1,5 +1,6 @@
-import { Info, ShieldCheck } from "lucide-react";
+import { Info, RefreshCw, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSafeToSpend } from "@/api/planning";
@@ -7,7 +8,25 @@ import { cn, formatCurrency, formatDate } from "@/lib/utils";
 
 /** Dashboard tile: liquid balances − fund allocations − bills due before the next income. */
 export default function SafeToSpendCard() {
-  const { data } = useSafeToSpend();
+  const { data, isError, isFetching, refetch } = useSafeToSpend();
+
+  // A failed background refresh keeps showing the last good figure; only a
+  // card with nothing to show reports the error.
+  if (!data && isError) {
+    return (
+      <Card data-testid="safe-to-spend-error">
+        <CardContent className="flex flex-wrap items-center justify-between gap-2 py-3">
+          <p className="text-sm text-destructive" role="alert">
+            Couldn&apos;t load safe to spend.
+          </p>
+          <Button variant="outline" size="sm" className="gap-1.5" disabled={isFetching} onClick={() => void refetch()}>
+            <RefreshCw className={cn("h-3.5 w-3.5", isFetching && "animate-spin")} />
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
   if (!data) return null;
 
   return (

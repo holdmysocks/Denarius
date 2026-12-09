@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { invalidateDerivedFigures } from "./invalidate";
 import api from "./client";
 import type { RecurringCreateInput, RecurringFrequency, RecurringItemOut, RecurringType } from "./recurring";
 
@@ -106,8 +107,9 @@ export function driftByItem(overview: SubscriptionOverview | undefined): Map<str
 }
 
 function invalidateAll(qc: QueryClient) {
-  qc.invalidateQueries({ queryKey: ["subscriptions"] });
   qc.invalidateQueries({ queryKey: ["recurring"] });
+  // Accepting a price change or adding an item moves the projections too.
+  invalidateDerivedFigures(qc);
 }
 
 export function useSubscriptionOverview() {

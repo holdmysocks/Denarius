@@ -33,6 +33,7 @@ import {
   type AccountOut,
   type AccountType,
 } from "@/api/accounts";
+import { invalidateDerivedFigures } from "@/api/invalidate";
 import { getMortgage, type MortgageCreateInput } from "@/api/mortgage";
 import { cn } from "@/lib/utils";
 import { TransactionListDialog } from "@/components/TransactionListDialog";
@@ -310,6 +311,7 @@ export default function AccountsPage() {
       await queryClient.invalidateQueries({ queryKey: ["accounts"] });
       queryClient.invalidateQueries({ queryKey: ["accounts", savedAccount.id] });
       queryClient.invalidateQueries({ queryKey: ["mortgage", savedAccount.id] });
+      invalidateDerivedFigures(queryClient);
       setAddOpen(false);
     } catch (err: unknown) {
       const detail = (err as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;

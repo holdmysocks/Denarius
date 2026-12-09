@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "./client";
+import { invalidateDerivedFigures } from "./invalidate";
 import type { CategoryOut } from "./categories";
 
 export type TransactionType = "income" | "expense" | "transfer";
@@ -47,7 +48,7 @@ export interface PayeeSuggestion {
   description: string;
   type: TransactionType;
   category_id: string | null;
-  account_id: string;
+  account_id: string | null;
   expense_account_id: string | null;
   last_used: string;
 }
@@ -184,6 +185,7 @@ export function useCreateTransaction() {
       qc.invalidateQueries({ queryKey: ["networth"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["budgets"] });
+      invalidateDerivedFigures(qc);
       qc.refetchQueries({ queryKey: ["recurring"] });
     },
   });
@@ -199,6 +201,7 @@ export function useUpdateTransaction(id: string) {
       qc.invalidateQueries({ queryKey: ["networth"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["budgets"] });
+      invalidateDerivedFigures(qc);
       qc.refetchQueries({ queryKey: ["recurring"] });
     },
   });
@@ -216,6 +219,7 @@ export function useDeleteTransaction() {
       qc.invalidateQueries({ queryKey: ["networth"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["budgets"] });
+      invalidateDerivedFigures(qc);
       qc.refetchQueries({ queryKey: ["recurring"] });
     },
   });
@@ -233,6 +237,7 @@ export function useBulkDeleteTransactions() {
       qc.invalidateQueries({ queryKey: ["networth"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["budgets"] });
+      invalidateDerivedFigures(qc);
     },
   });
 }

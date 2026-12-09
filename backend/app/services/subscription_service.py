@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import select, text, update
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,12 +69,21 @@ def to_row(txn: Transaction) -> TxnRow:
 
 
 async def _dismissed_keys(db: AsyncSession, kind: str) -> set[str]:
+    """Keys hidden for ``kind``. A row tied to a recurring item (a drift, or a
+    suggestion that was accepted as that item) stops counting once the item is
+    deleted."""
     return set(
         (
             await db.execute(
-                select(SubscriptionDismissal.key).where(
+                select(SubscriptionDismissal.key)
+                .outerjoin(RecurringItem, SubscriptionDismissal.recurring_item_id == RecurringItem.id)
+                .where(
                     SubscriptionDismissal.kind == kind,
                     SubscriptionDismissal.deleted_at.is_(None),
+                    or_(
+                        SubscriptionDismissal.recurring_item_id.is_(None),
+                        RecurringItem.deleted_at.is_(None),
+                    ),
                 )
             )
         ).scalars()
@@ -182,21 +191,48 @@ async def suggestions(db: AsyncSession, today: date) -> list[Suggestion]:
     return out
 
 
-async def link_history(db: AsyncSession, item: RecurringItem, candidate: SubscriptionCandidate) -> None:
-    """Attach a suggestion's past payments to the recurring item created from it."""
-    await db.execute(
-        update(Transaction)
-        .where(
-            Transaction.id.in_(candidate.transaction_ids),
-            Transaction.recurring_item_id.is_(None),
-            Transaction.deleted_at.is_(None),
-        )
-        .values(recurring_item_id=item.id)
-    )
+async def record_accepted(db: AsyncSession, item: RecurringItem, candidate: SubscriptionCandidate) -> None:
+    """Remember that ``candidate`` became ``item``. The caller commits.
+
+    The suggestion's past payments are deliberately *not* linked to the item
+    (``recurring_item_id`` stays NULL). ``recurring_service.detach_recurring``
+    rewinds ``next_due_date`` one period for every linked payment that is
+    deleted, on the contract that each link advanced it once. History linked
+    here would never have advanced the due date the user chose, so deleting
+    one of those old payments (a duplicate import, say) would push the item a
+    period into the past: overdue alert, catch-up outflow, duplicate auto-post.
+
+    Instead the item carries the last payment's date and amount, and the
+    suggestion key is recorded against the item so the still-unlinked history
+    is not suggested again while the item exists. Payments made from now on
+    link and advance the item through the normal matching.
+    """
     item.last_paid_date = candidate.last_date
     item.last_paid_amount = candidate.last_amount
-    if candidate.transaction_ids:
-        item.last_paid_transaction_id = candidate.transaction_ids[-1]
+    item.last_paid_transaction_id = None
+
+    # At most one live row per kind and key: retire any earlier one (left by an
+    # item that was since deleted) so this item owns the key.
+    await db.execute(
+        update(SubscriptionDismissal)
+        .where(
+            SubscriptionDismissal.kind == KIND_SUGGESTION,
+            SubscriptionDismissal.key == candidate.key,
+            SubscriptionDismissal.deleted_at.is_(None),
+        )
+        .values(deleted_at=datetime.now(timezone.utc))
+    )
+    await db.execute(
+        pg_insert(SubscriptionDismissal)
+        .values(
+            kind=KIND_SUGGESTION,
+            key=candidate.key,
+            label=candidate.name[:255] if candidate.name else None,
+            recurring_item_id=item.id,
+            created_by=item.created_by,
+        )
+        .on_conflict_do_nothing(index_elements=["kind", "key"], index_where=text("deleted_at IS NULL"))
+    )
 
 
 async def dismiss(
@@ -222,11 +258,19 @@ async def dismiss(
 
 
 async def list_dismissals(db: AsyncSession) -> list[SubscriptionDismissal]:
+    """What the user chose to hide. Suggestions accepted as a recurring item
+    are bookkeeping, not a user's "ignore", and are left out."""
     return list(
         (
             await db.execute(
                 select(SubscriptionDismissal)
-                .where(SubscriptionDismissal.deleted_at.is_(None))
+                .where(
+                    SubscriptionDismissal.deleted_at.is_(None),
+                    or_(
+                        SubscriptionDismissal.kind != KIND_SUGGESTION,
+                        SubscriptionDismissal.recurring_item_id.is_(None),
+                    ),
+                )
                 .order_by(SubscriptionDismissal.created_at.desc(), SubscriptionDismissal.id)
             )
         ).scalars()
@@ -237,6 +281,8 @@ async def restore(db: AsyncSession, dismissal_id: uuid.UUID) -> bool:
     row = await db.get(SubscriptionDismissal, dismissal_id)
     if row is None or row.deleted_at is not None:
         return False
+    if row.kind == KIND_SUGGESTION and row.recurring_item_id is not None:
+        return False  # an accepted suggestion, not listed and not restorable
     row.deleted_at = datetime.now(timezone.utc)
     await db.commit()
     return True

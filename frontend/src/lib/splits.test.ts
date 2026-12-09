@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitError, splitRemaining, toSplitInputs } from "./splits";
+import { splitError, splitRemaining, splitStatus, toSplitInputs } from "./splits";
 
 const rows = (...amounts: string[]) => amounts.map((amount, i) => ({ category_id: `c${i}`, amount }));
 
@@ -21,6 +21,23 @@ describe("split validation", () => {
       /category/,
     );
     expect(splitError("100", rows("100", ""))).toMatch(/above zero/);
+  });
+
+  it("is only fully allocated with a positive total and a positive amount in every row", () => {
+    expect(splitStatus("100", rows("60", "40"))).toEqual({ kind: "complete" });
+    // No total yet: 0 of 0 is not "fully allocated".
+    expect(splitStatus("", rows("", "")).kind).toBe("incomplete");
+    expect(splitStatus("0", rows("0", "0")).kind).toBe("incomplete");
+    expect(splitStatus("0.00", rows("", "")).kind).toBe("incomplete");
+    // Right after clicking Split: row 1 holds the total, row 2 is blank.
+    expect(splitStatus("100", rows("100", ""))).toEqual({
+      kind: "incomplete",
+      hint: "Enter an amount for every split",
+    });
+    expect(splitStatus("100", rows("100", "0")).kind).toBe("incomplete");
+    expect(splitStatus("100", rows("60", "30"))).toEqual({ kind: "short", cents: 1000 });
+    expect(splitStatus("100", rows("60", ""))).toEqual({ kind: "short", cents: 4000 });
+    expect(splitStatus("100", rows("60", "50"))).toEqual({ kind: "over", cents: 1000 });
   });
 
   it("builds the API payload with numeric amounts", () => {

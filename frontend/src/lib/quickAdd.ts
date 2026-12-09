@@ -4,9 +4,15 @@
  * user's data and "today" is passed in.
  *
  * Recognised, in any order:
- *   amount    first number (`42.50`, `$42,50`, `1,234.56`); `+50` means income
- *   date      today / yesterday / tomorrow, a weekday (most recent), YYYY-MM-DD
- *   category  a category name, or a unique prefix of one (3+ letters); `#name` forces it
+ *   amount    the first number (`42.50`, `12,50`, `1,234.56`, `1.234,56`); a
+ *             number with a currency symbol or sign (`$4.50`, `+50`) wins over
+ *             a bare one; `+50` means income
+ *   date      today / yesterday / tomorrow, a weekday name (most recent; the
+ *             three-letter form only as the last word), YYYY-MM-DD, `12/08`,
+ *             `12.08.`, `dec 8` / `8 dec`, and a later `12.08` once the amount
+ *             is taken
+ *   category  a category's full name; a unique prefix (3+ letters) only when it
+ *             is the one word left over; `#name` forces a prefix match
  *   account   an account name; `@name` matches by prefix
  * Whatever is left becomes the payee / description, in its original order.
  */
@@ -27,6 +33,11 @@ export interface QuickAddContext {
   accounts: QuickAddAccount[];
   /** The app's current date, YYYY-MM-DD. */
   today: string;
+  /**
+   * Whether `12/08` reads as 12 August (true) or December 8 (false). The app
+   * has no date-format setting, so this defaults to the browser locale.
+   */
+  dayFirst?: boolean;
 }
 
 export interface QuickAddResult {
@@ -44,9 +55,38 @@ export interface QuickAddResult {
   rest: string;
 }
 
-const AMOUNT = /^([+-])?[$€£]?(\d[\d,]*(?:[.,]\d{1,2})?)[$€£]?$/;
+const AMOUNT = /^([+-])?[$€£]?(\d+(?:[.,]\d+)*)[$€£]?$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const MONTHS = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+];
+/** A date without a year this far ahead of today means last year's. */
+const FUTURE_DAYS_ALLOWED = 7;
+
+/** Whether the locale (default: the browser's) writes the day before the month. */
+export function localeIsDayFirst(locale?: string): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat(locale, { day: "numeric", month: "numeric" }).formatToParts(
+      new Date(Date.UTC(2020, 0, 2)),
+    );
+    const first = parts.find((part) => part.type === "day" || part.type === "month");
+    return first?.type !== "month";
+  } catch {
+    return true;
+  }
+}
 
 function shiftDate(iso: string, days: number): string {
   const [y, m, d] = iso.split("-").map(Number);
@@ -59,24 +99,102 @@ function isValidIsoDate(value: string): boolean {
   return shiftDate(value, 0) === value;
 }
 
-function parseAmountToken(token: string): { value: number; sign: string | undefined } | null {
+type AmountToken =
+  | { kind: "amount"; value: number; sign: string | undefined; explicit: boolean }
+  /** Clearly a number, but not one that can be read safely. */
+  | { kind: "ambiguous" };
+
+/**
+ * Reads one token as money, or null when it is not a number at all.
+ *
+ *   12.50 / 12,50          decimal, either separator (one or two decimals)
+ *   1,234.56 / 1.234,56    thousands groups plus decimals, either convention
+ *   1,234,567 / 1.234.567  two or more thousands groups
+ *   1,234                  thousands — the convention this parser always had
+ *   1.200 / 4.505          ambiguous: 1200 to some, 1.2 to others. Rather than
+ *                          risk saving an amount 1000x off it is left unread,
+ *                          and because it is still "the number" no later
+ *                          token is taken as the amount instead, so the
+ *                          preview shows the amount as missing.
+ */
+function parseAmountToken(token: string): AmountToken | null {
   const match = AMOUNT.exec(token);
   if (!match) return null;
-  let digits = match[2];
-  // "12,50" is a decimal comma; "1,234" and "1,234.56" use thousands separators.
-  digits = /^\d+,\d{1,2}$/.test(digits) ? digits.replace(",", ".") : digits.replace(/,/g, "");
+  const body = match[2];
+  let digits: string;
+  if (/^\d+$/.test(body)) digits = body;
+  else if (/^\d+[.,]\d{1,2}$/.test(body)) digits = body.replace(",", ".");
+  else if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(body)) digits = body.replace(/,/g, "");
+  else if (/^\d{1,3}(?:\.\d{3}){2,}$/.test(body) || /^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(body)) {
+    digits = body.replace(/\./g, "").replace(",", ".");
+  } else if (/^\d+[.,]\d{3}$/.test(body)) return { kind: "ambiguous" };
+  else return null;
   const value = Number(digits);
   if (!Number.isFinite(value) || value <= 0) return null;
-  return { value: Math.round(value * 100) / 100, sign: match[1] };
+  return {
+    kind: "amount",
+    value: Math.round(value * 100) / 100,
+    sign: match[1],
+    explicit: /[$€£+-]/.test(token),
+  };
 }
 
-function parseDateToken(token: string, today: string): string | null {
+function toIso(year: number, month: number, day: number): string | null {
+  const iso = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return isValidIsoDate(iso) ? iso : null;
+}
+
+/** A day and month without a year: this year, or last year when that is still well ahead. */
+function resolveYearless(month: number, day: number, today: string): string | null {
+  const year = Number(today.slice(0, 4));
+  const thisYear = toIso(year, month, day);
+  if (thisYear !== null && thisYear <= shiftDate(today, FUTURE_DAYS_ALLOWED)) return thisYear;
+  return toIso(year - 1, month, day) ?? thisYear;
+}
+
+function monthIndex(word: string): number {
+  if (word.length < 3) return -1;
+  return MONTHS.findIndex((name) => name === word || name.slice(0, 3) === word || (name === "september" && word === "sept"));
+}
+
+function dayOfMonth(word: string): number | null {
+  const match = /^(\d{1,2})(?:st|nd|rd|th)?$/.exec(word);
+  if (!match) return null;
+  const day = Number(match[1]);
+  return day >= 1 && day <= 31 ? day : null;
+}
+
+/**
+ * Numeric dates: `12/08`, `12/08/2026`, `12.08.`, `12.08.2026` and bare
+ * `12.08` (two-digit month only, so "1.5" litres stays in the payee). Dotted
+ * dates are always day-first; slashed ones follow `dayFirst`, falling back to
+ * the other order when only that one is a real date.
+ */
+function parseNumericDate(word: string, today: string, dayFirst: boolean): string | null {
+  const slash = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/.exec(word);
+  const dot = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})?$/.exec(word) ?? /^(\d{1,2})\.(\d{2})$/.exec(word);
+  const match = slash ?? dot;
+  if (!match) return null;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const year = match[3] ? (match[3].length === 2 ? 2000 + Number(match[3]) : Number(match[3])) : null;
+  const resolve = (day: number, month: number) =>
+    year !== null ? toIso(year, month, day) : resolveYearless(month, day, today);
+  if (dot) return resolve(a, b);
+  return dayFirst ? (resolve(a, b) ?? resolve(b, a)) : (resolve(b, a) ?? resolve(a, b));
+}
+
+function parseDateToken(token: string, today: string, dayFirst: boolean, isLast: boolean): string | null {
   const word = token.toLowerCase();
   if (word === "today") return today;
   if (word === "yesterday") return shiftDate(today, -1);
   if (word === "tomorrow") return shiftDate(today, 1);
   if (isValidIsoDate(word)) return word;
-  const weekday = WEEKDAYS.findIndex((name) => name === word || (word.length === 3 && name.startsWith(word)));
+  // "sun pharmacy" and "wed market" are payees: an abbreviation is only a
+  // date as the last word. Full weekday names count anywhere.
+  const weekday = WEEKDAYS.findIndex(
+    (name) => name === word || (isLast && word.length === 3 && name.startsWith(word)),
+  );
   if (weekday >= 0) {
     const [y, m, d] = today.split("-").map(Number);
     const todayWeekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
@@ -84,7 +202,7 @@ function parseDateToken(token: string, today: string): string | null {
     const back = (todayWeekday - weekday + 7) % 7 || 7;
     return shiftDate(today, -back);
   }
-  return null;
+  return parseNumericDate(word, today, dayFirst);
 }
 
 /** Longest run of tokens that spells a whole name; returns [start, length, item]. */
@@ -122,17 +240,39 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
   let accountId: string | null = null;
   let date: string | null = null;
 
-  // Amount: prefer a token that looks like money (symbol, sign or decimals)
-  // so "7 eleven 4.50" reads 4.50, then fall back to the first bare number.
-  const candidates = tokens
-    .map((token, index) => ({ index, token, parsed: parseAmountToken(token) }))
-    .filter((c) => c.parsed !== null);
-  const moneyLike = candidates.find((c) => /[$€£+.,-]/.test(c.token));
-  const amountToken = moneyLike ?? candidates[0];
-  if (amountToken?.parsed) {
-    amount = amountToken.parsed.value;
-    sign = amountToken.parsed.sign;
-    free[amountToken.index] = false;
+  const dayFirst = context.dayFirst ?? localeIsDayFirst();
+  const numbers = tokens.map((token) => parseAmountToken(token));
+
+  // "dec 8" / "8 dec": a month name next to a day number. The day is only
+  // taken when another number is left to be the amount — an amount is
+  // required and a date is not, so "8 dec" alone still means 8.00.
+  for (let index = 0; index < tokens.length && date === null; index++) {
+    const month = monthIndex(words[index]);
+    if (month < 0) continue;
+    for (const dayIndex of [index + 1, index - 1]) {
+      if (dayIndex < 0 || dayIndex >= tokens.length) continue;
+      const day = dayOfMonth(words[dayIndex]);
+      if (day === null || !numbers.some((n, i) => n !== null && i !== dayIndex)) continue;
+      const resolved = resolveYearless(month + 1, day, context.today);
+      if (resolved === null) continue;
+      date = resolved;
+      free[index] = false;
+      free[dayIndex] = false;
+      break;
+    }
+  }
+
+  // Amount: a number marked as money ("$4.50", "+50") wherever it is, else
+  // the first number. Later numbers stay in the payee ("20 pizza 4") or are
+  // tried as a date below ("20 lidl 12.08").
+  const isExplicit = (n: AmountToken | null) => n?.kind === "amount" && n.explicit;
+  let amountIndex = numbers.findIndex((n, i) => free[i] && isExplicit(n));
+  if (amountIndex < 0) amountIndex = numbers.findIndex((n, i) => free[i] && n !== null);
+  const amountToken = amountIndex >= 0 ? numbers[amountIndex] : null;
+  if (amountToken?.kind === "amount") {
+    amount = amountToken.value;
+    sign = amountToken.sign;
+    free[amountIndex] = false;
   }
 
   // Explicit markers.
@@ -158,7 +298,7 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
   // Date: the last date word wins ("lunch monday" rather than a payee named Monday first).
   for (let index = tokens.length - 1; index >= 0 && date === null; index--) {
     if (!free[index]) continue;
-    const parsed = parseDateToken(tokens[index], context.today);
+    const parsed = parseDateToken(tokens[index], context.today, dayFirst, index === tokens.length - 1);
     if (parsed) {
       date = parsed;
       free[index] = false;
@@ -180,15 +320,15 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
       for (let i = 0; i < hit[1]; i++) free[hit[0] + i] = false;
     }
   }
-  // A unique category prefix ("groc" -> Groceries).
+  // A unique category prefix ("groc" -> Groceries), but only when it is the
+  // one word left over: in "30 car wash" the "car" is part of the payee.
   if (categoryId === null) {
-    for (let index = 0; index < tokens.length; index++) {
-      if (!free[index] || words[index].length < 3) continue;
-      const hit = uniquePrefix(words[index], categories);
+    const left = tokens.map((_, index) => index).filter((index) => free[index]);
+    if (left.length === 1 && words[left[0]].length >= 3) {
+      const hit = uniquePrefix(words[left[0]], categories);
       if (hit) {
         categoryId = hit.id;
-        free[index] = false;
-        break;
+        free[left[0]] = false;
       }
     }
   }

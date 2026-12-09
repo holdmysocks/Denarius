@@ -6,10 +6,15 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models.transaction import TransactionType
 from app.schemas.category import CategoryOut
-from app.schemas.money import MAX_MONEY, PositiveMoney
+from app.schemas.money import MAX_MONEY, PositiveMoney, TwoDecimalPlaces
 
 MatchType = Literal["contains", "equals", "starts_with"]
-RuleAmount = Annotated[Decimal, Field(ge=0, le=MAX_MONEY)]
+RuleAmount = Annotated[Decimal, Field(ge=0, le=MAX_MONEY), TwoDecimalPlaces]
+# The column is a 32-bit integer; an unbounded value overflowed it (HTTP 500).
+# Priorities are list positions, so the ceiling only has to leave room for
+# next_priority() to add one.
+MAX_RULE_PRIORITY = 1_000_000
+RulePriority = Annotated[int, Field(ge=0, le=MAX_RULE_PRIORITY)]
 
 
 def _clean_pattern(value: str) -> str:
@@ -29,7 +34,7 @@ class RuleCreate(BaseModel):
     account_id: Optional[uuid.UUID] = None
     expense_account_id: Optional[uuid.UUID] = None
     # Omit to add the rule after the existing ones.
-    priority: Optional[int] = None
+    priority: Optional[RulePriority] = None
     is_enabled: bool = True
 
     _pattern = field_validator("pattern")(_clean_pattern)
@@ -50,7 +55,7 @@ class RuleUpdate(BaseModel):
     category_id: Optional[uuid.UUID] = None
     account_id: Optional[uuid.UUID] = None
     expense_account_id: Optional[uuid.UUID] = None
-    priority: Optional[int] = None
+    priority: Optional[RulePriority] = None
     is_enabled: Optional[bool] = None
 
     @field_validator("pattern")

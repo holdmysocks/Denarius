@@ -6,10 +6,10 @@ from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.schemas.money import MAX_MONEY, PositiveMoney
+from app.schemas.money import MAX_MONEY, PositiveMoney, TwoDecimalPlaces
 
-NonNegativeMoney = Annotated[Decimal, Field(ge=0, le=MAX_MONEY)]
-SignedMoney = Annotated[Decimal, Field(ge=-MAX_MONEY, le=MAX_MONEY)]
+NonNegativeMoney = Annotated[Decimal, Field(ge=0, le=MAX_MONEY), TwoDecimalPlaces]
+SignedMoney = Annotated[Decimal, Field(ge=-MAX_MONEY, le=MAX_MONEY), TwoDecimalPlaces]
 Name = Annotated[str, Field(min_length=1, max_length=100)]
 Frequency = Literal["weekly", "biweekly", "monthly", "quarterly", "semiannually", "annually"]
 

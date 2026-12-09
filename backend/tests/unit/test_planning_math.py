@@ -172,15 +172,17 @@ class SafeToSpendTests(unittest.TestCase):
         self.assertIsNone(result.next_income_date)
         self.assertEqual(result.upcoming_bills, D("1200"))
 
-    def test_overdue_income_is_expected_today(self):
+    def test_overdue_income_does_not_close_the_window(self):
+        # Pay is overdue (not received yet): the window runs to the pay after it.
         flows = [
             flow("Pay", "3000", date(2027, 3, 8), kind="income"),
             flow("Rent", "-1200", date(2027, 3, 10)),
             flow("Gym", "-40", date(2027, 3, 11)),
         ]
         result = safe_to_spend(self.accounts, flows, [], self.today)
-        self.assertEqual(result.next_income_date, self.today)
-        self.assertEqual(result.upcoming_bills, D("1200"))
+        self.assertEqual(result.next_income_date, date(2027, 4, 8))
+        self.assertEqual(result.window_end, date(2027, 4, 8))
+        self.assertEqual(result.upcoming_bills, D("1240"))
 
     def test_only_liquid_accounts_and_their_funds_count(self):
         flows = [

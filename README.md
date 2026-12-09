@@ -2,7 +2,7 @@
 
 Self-hosted personal finance tracker for families. Deploys via Docker Compose; ideal for use over a private network or behind a VPN such as Tailscale or WireGuard.
 
-> **Status:** v1.2.0 — stable release for self-hosted personal finance tracking.
+> **Status:** v1.3.0 — stable release for self-hosted personal finance tracking.
 
 ## Features
 
@@ -208,7 +208,7 @@ All variables are optional. The two secrets (`POSTGRES_PASSWORD` and `JWT_SECRET
 | `ALLOWED_ORIGINS` | `http://localhost:9723` | Extra origins allowed to call the API from another address (comma-separated). Not needed for the addresses you open Denarius on |
 | `APP_PORT` | `9723` | Host port for the web UI |
 | `BACKUP_RETAIN_DAYS` | `30` | Days to keep backup files |
-| `RECEIPT_MAX_UPLOAD_MB` | `15` | Largest receipt photo accepted (the bundled nginx allows 20 MB request bodies) |
+| `RECEIPT_MAX_UPLOAD_MB` | `15` | Largest receipt photo accepted (capped at 19 by the bundled nginx 20 MB request limit) |
 | `RECEIPT_OCR_LANGUAGES` | `eng` | Tesseract languages used to read receipts, `+`-separated; each needs its language pack in the backend image |
 | `VAPID_SUBJECT` | _first admin's email_ | Contact sent to push services with each notification (`mailto:…` or `https://host`) |
 

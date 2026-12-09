@@ -41,14 +41,22 @@ RECEIPTS_DEST="/backups/receipts"
 if [ -d "${RECEIPTS_SRC}" ]; then
   mkdir -p "${RECEIPTS_DEST}"
   COPIED=0
+  FAILED=0
   for src in "${RECEIPTS_SRC}"/*.jpg; do
     [ -f "${src}" ] || continue
     name="${src##*/}"
     if [ ! -f "${RECEIPTS_DEST}/${name}" ]; then
       # Copy under a hidden name first so an interrupted run leaves no partial image.
-      cp -p "${src}" "${RECEIPTS_DEST}/.${name}.tmp"
-      mv "${RECEIPTS_DEST}/.${name}.tmp" "${RECEIPTS_DEST}/${name}"
-      COPIED=$((COPIED + 1))
+      # A receipt can be deleted in the app between the listing and the copy.
+      # One failed copy must not stop the run (set -e) before pruning.
+      if cp -p "${src}" "${RECEIPTS_DEST}/.${name}.tmp" \
+        && mv "${RECEIPTS_DEST}/.${name}.tmp" "${RECEIPTS_DEST}/${name}"; then
+        COPIED=$((COPIED + 1))
+      else
+        echo "[$(date)] WARNING: could not copy receipt ${name}; skipping it" >&2
+        rm -f "${RECEIPTS_DEST}/.${name}.tmp"
+        FAILED=$((FAILED + 1))
+      fi
     fi
   done
   # A receipt deleted in the app stays in the mirror until it is RETAIN_DAYS
@@ -57,7 +65,7 @@ if [ -d "${RECEIPTS_SRC}" ]; then
     [ -f "${RECEIPTS_SRC}/${mirrored##*/}" ] || rm -f "${mirrored}"
   done
   find "${RECEIPTS_DEST}" -type f -name ".*.tmp" -mtime +1 -delete
-  echo "[$(date)] Receipts mirrored to ${RECEIPTS_DEST} (${COPIED} new)"
+  echo "[$(date)] Receipts mirrored to ${RECEIPTS_DEST} (${COPIED} new, ${FAILED} failed)"
 else
   echo "[$(date)] No receipts directory at ${RECEIPTS_SRC}; skipping receipt mirror"
 fi

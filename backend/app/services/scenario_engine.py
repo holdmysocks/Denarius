@@ -14,13 +14,11 @@ from dateutil.relativedelta import relativedelta
 from app.models.account import AccountType
 from app.services.networth_service import classify_account_balance
 from app.services.projection import (
-    _MAX_STEPS,
-    _STEPS,
     Flow,
     Projection,
     ProjectionAccount,
-    _scheduled,
     project_daily,
+    scheduled_dates,
 )
 
 ZERO = Decimal("0.00")
@@ -145,8 +143,9 @@ def amortize(loan: Loan, extras: list[ExtraPayment] | None = None) -> LoanSchedu
 def split_flow(flow: Flow, at: date) -> tuple[Flow | None, Flow | None]:
     """Cut a flow into the part before ``at`` and the part from ``at`` on.
 
-    The second part keeps the original schedule (same dates, same month-end
-    behaviour) — only what happens on those dates can then be changed.
+    The second part keeps the original schedule: it starts on one of the
+    flow's own due dates and steps on from there exactly as the flow would,
+    so only what happens on those dates can then be changed.
     """
     if at <= flow.first_date:
         return None, flow
@@ -156,45 +155,64 @@ def split_flow(flow: Flow, at: date) -> tuple[Flow | None, Flow | None]:
     )
     if flow.frequency is None:
         return before, None
-    for k in range(_MAX_STEPS):
-        d = _scheduled(flow, k)
+    for d in scheduled_dates(flow):
         if flow.end_date and d > flow.end_date:
             return before, None
         if d >= at:
-            day = flow.day_of_month
-            if day is None and _STEPS[flow.frequency][0] == "months":
-                day = flow.first_date.day
-            return before, replace(flow, first_date=d, day_of_month=day, carry_overdue=False)
+            return before, replace(flow, first_date=d, carry_overdue=False)
     return before, None
+
+
+_ADJUSTED = ":adjusted"
 
 
 def apply_adjustments(
     flows: list[Flow], adjustments: list[dict], today: date
 ) -> tuple[list[Flow], dict[str, list[ExtraPayment]]]:
-    """Return the adjusted flow list and extra loan payments per loan account."""
+    """Return the adjusted flow list and extra loan payments per loan account.
+
+    Changes to an existing recurring item (``income_change``,
+    ``remove_recurring``) are applied in date order, whatever their order in
+    the list, and each one applies to everything the item still does from its
+    date on. Several on one item therefore stack: a raise in March and
+    another in September give the March amount until September; a raise
+    followed by a later removal ends the raised flow on the removal date.
+    Once removed, an item stays removed. Two changes on the same date: the
+    later one in the list wins.
+    """
     result = list(flows)
     loan_extras: dict[str, list[ExtraPayment]] = {}
+    # Direction of each real item, taken before any change: a part whose
+    # amount was changed to zero must not lose its sign.
+    signs = {flow.id: Decimal(-1) if flow.amount < 0 else Decimal(1) for flow in flows}
 
     def replace_item(item_id: str, at: date, new_amount: Decimal | None) -> None:
-        for index, flow in enumerate(result):
-            if flow.id != item_id:
+        adjusted_id = f"{item_id}{_ADJUSTED}"
+        updated: list[Flow] = []
+        for flow in result:
+            if flow.id not in (item_id, adjusted_id):
+                updated.append(flow)
                 continue
             before, after = split_flow(flow, at)
-            parts: list[Flow] = []
             if before is not None:
-                parts.append(before)
+                updated.append(before)
             if after is not None and new_amount is not None:
-                sign = Decimal(-1) if flow.amount < 0 else Decimal(1)
-                parts.append(replace(after, id=f"{flow.id}:adjusted", amount=sign * new_amount))
-            result[index : index + 1] = parts
-            return
+                updated.append(
+                    replace(after, id=adjusted_id, amount=signs.get(item_id, Decimal(1)) * new_amount)
+                )
+        result[:] = updated
 
+    item_changes: list[tuple[date, int, str, Decimal | None]] = []
     for n, adj in enumerate(adjustments):
         kind = adj["type"]
         if kind == "income_change":
-            replace_item(str(adj["recurring_item_id"]), adj["start_date"], adj["new_amount"])
+            item_changes.append(
+                (adj["start_date"], n, str(adj["recurring_item_id"]), adj["new_amount"])
+            )
         elif kind == "remove_recurring":
-            replace_item(str(adj["recurring_item_id"]), adj.get("start_date") or today, None)
+            item_changes.append(
+                (adj.get("start_date") or today, n, str(adj["recurring_item_id"]), None)
+            )
         elif kind in ("one_off", "add_recurring"):
             sign = Decimal(1) if adj["direction"] == "income" else Decimal(-1)
             result.append(
@@ -220,6 +238,9 @@ def apply_adjustments(
             )
         else:
             raise ValueError(f"Unknown adjustment type: {kind}")
+
+    for at, _, item_id, new_amount in sorted(item_changes, key=lambda c: (c[0], c[1])):
+        replace_item(item_id, at, new_amount)
     return result, loan_extras
 
 

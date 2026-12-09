@@ -21,30 +21,24 @@ def flow(first: date, frequency: str | None = "monthly", amount: str = "-100", *
 
 
 class OccurrenceTests(unittest.TestCase):
-    def test_monthly_on_the_31st_clamps_to_month_end_without_drifting(self):
+    def test_monthly_on_the_31st_stays_on_the_clamped_day_like_the_real_item(self):
+        # The real due date advances one step at a time: Jan 31 -> Feb 28 -> Mar 28.
         dates = occurrences(flow(date(2027, 1, 31)), date(2027, 1, 1), date(2027, 5, 31))
         self.assertEqual(
             dates,
-            [date(2027, 1, 31), date(2027, 2, 28), date(2027, 3, 31), date(2027, 4, 30), date(2027, 5, 31)],
+            [date(2027, 1, 31), date(2027, 2, 28), date(2027, 3, 28), date(2027, 4, 28), date(2027, 5, 28)],
         )
 
     def test_monthly_on_the_31st_uses_feb_29_in_a_leap_year(self):
         dates = occurrences(flow(date(2028, 1, 31)), date(2028, 1, 1), date(2028, 3, 31))
-        self.assertEqual(dates, [date(2028, 1, 31), date(2028, 2, 29), date(2028, 3, 31)])
+        self.assertEqual(dates, [date(2028, 1, 31), date(2028, 2, 29), date(2028, 3, 29)])
 
-    def test_annual_item_on_leap_day_falls_back_to_feb_28_then_returns(self):
+    def test_annual_item_on_leap_day_falls_back_to_feb_28_and_stays(self):
         dates = occurrences(flow(date(2028, 2, 29), "annually"), date(2028, 1, 1), date(2032, 12, 31))
         self.assertEqual(
             dates,
-            [date(2028, 2, 29), date(2029, 2, 28), date(2030, 2, 28), date(2031, 2, 28), date(2032, 2, 29)],
+            [date(2028, 2, 29), date(2029, 2, 28), date(2030, 2, 28), date(2031, 2, 28), date(2032, 2, 28)],
         )
-
-    def test_day_of_month_wins_over_a_clamped_anchor(self):
-        # Stored next due date was clamped to Feb 28, but the bill is "on the 31st".
-        dates = occurrences(
-            flow(date(2027, 2, 28), day_of_month=31), date(2027, 2, 1), date(2027, 4, 30)
-        )
-        self.assertEqual(dates, [date(2027, 2, 28), date(2027, 3, 31), date(2027, 4, 30)])
 
     def test_weekly_and_biweekly_step_by_exact_days(self):
         start, end = date(2026, 12, 28), date(2027, 1, 25)
@@ -57,11 +51,11 @@ class OccurrenceTests(unittest.TestCase):
     def test_quarterly_and_semiannual_cross_the_year_end(self):
         self.assertEqual(
             occurrences(flow(date(2026, 11, 30), "quarterly"), date(2026, 11, 1), date(2027, 6, 30)),
-            [date(2026, 11, 30), date(2027, 2, 28), date(2027, 5, 30)],
+            [date(2026, 11, 30), date(2027, 2, 28), date(2027, 5, 28)],
         )
         self.assertEqual(
             occurrences(flow(date(2026, 8, 31), "semiannually"), date(2026, 8, 1), date(2027, 8, 31)),
-            [date(2026, 8, 31), date(2027, 2, 28), date(2027, 8, 31)],
+            [date(2026, 8, 31), date(2027, 2, 28), date(2027, 8, 28)],
         )
 
     def test_window_bounds_are_inclusive(self):

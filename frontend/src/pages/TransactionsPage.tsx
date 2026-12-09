@@ -301,7 +301,7 @@ export default function TransactionsPage() {
           current.category_id === "none" && current.splits.length === 0 && categoryKnown && payee.category_id
             ? payee.category_id
             : current.category_id,
-        account_id: current.account_id || (accounts.some((a) => a.id === payee.account_id) ? payee.account_id : ""),
+        account_id: current.account_id || (accounts.some((a) => a.id === payee.account_id) ? (payee.account_id ?? "") : ""),
         expense_account_id: current.expense_account_id || payee.expense_account_id || "",
       };
     });

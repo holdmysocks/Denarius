@@ -35,8 +35,10 @@ router = APIRouter(prefix="/cashflow", tags=["cash flow"])
 SAFE_TO_SPEND_FORMULA = (
     "Safe to spend = balances of your checking, savings and cash accounts "
     "− money earmarked in sinking funds held in those accounts "
-    "− bills and subscriptions due on or before your next income date "
-    "(overdue ones included; if no income is scheduled in the next "
+    "(per account, never more than that account holds) "
+    "− bills and subscriptions due from today up to your next income date "
+    "(overdue ones included; income due today or overdue does not count as the next income; "
+    "if no income is scheduled in the next "
     f"{SAFE_TO_SPEND_WINDOW_DAYS} days, bills due in the next {SAFE_TO_SPEND_WINDOW_DAYS} days)."
 )
 

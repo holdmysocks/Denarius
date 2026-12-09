@@ -8,26 +8,15 @@ Dates are plain calendar dates in the app timezone; callers pass ``start``
 from ``get_app_date`` and nothing here looks at the clock.
 """
 
-import calendar
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 
-from dateutil.relativedelta import relativedelta
+from app.models.recurring_item import RecurringFrequency
+from app.utils.date_utils import advance_by_frequency
 
 ZERO = Decimal("0.00")
-
-# frequency -> (unit, count). Month-based steps are applied from the anchor
-# date (anchor + k * step), so a bill anchored on the 31st lands on Feb 28/29
-# and returns to the 31st in March instead of drifting to the 28th.
-_STEPS: dict[str, tuple[str, int]] = {
-    "weekly": ("weeks", 1),
-    "biweekly": ("weeks", 2),
-    "monthly": ("months", 1),
-    "quarterly": ("months", 3),
-    "semiannually": ("months", 6),
-    "annually": ("months", 12),
-}
 
 # Guard against a pathological anchor decades in the past.
 _MAX_STEPS = 20_000
@@ -60,11 +49,12 @@ class Flow:
     kind: str = "bill"
     # Last date (inclusive) on which the flow can occur.
     end_date: date | None = None
-    # Preferred day for month-based frequencies, clamped to the month's length.
-    day_of_month: int | None = None
     # An unpaid occurrence dated before the projection start is still owed, so
     # it is carried onto the start date (once). Hypothetical flows turn it off.
     carry_overdue: bool = True
+    # The item is posted by the daily auto-post job, which posts one period
+    # per run: every missed period is owed, one per day from the start date.
+    auto_post: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,34 +92,60 @@ class Projection:
     days: list[ProjectedDay]
 
 
-def _scheduled(flow: Flow, k: int) -> date:
-    """The k-th scheduled date of a recurring flow (k = 0 is ``first_date``)."""
-    unit, count = _STEPS[flow.frequency]  # type: ignore[index]
-    if unit == "weeks":
-        return flow.first_date + timedelta(weeks=count * k)
-    d = flow.first_date + relativedelta(months=count * k)
-    if k and flow.day_of_month:
-        last = calendar.monthrange(d.year, d.month)[1]
-        d = d.replace(day=min(flow.day_of_month, last))
-    return d
+def scheduled_dates(flow: Flow) -> Iterator[date]:
+    """The flow's due dates from ``first_date`` on, in order.
+
+    Each date is the previous one advanced with ``advance_by_frequency`` — the
+    same step that moves a recurring item's ``next_due_date`` when it is paid
+    or auto-posted — so the projection lands on exactly the dates the item
+    will really be due. A bill due Jan 31 is due Feb 28 and then Mar 28: once
+    clamped to a shorter month it stays on that day, as the real item does.
+    """
+    d = flow.first_date
+    yield d
+    if flow.frequency is None:
+        return
+    try:
+        frequency = RecurringFrequency(flow.frequency)
+    except ValueError:
+        raise ValueError(f"Unknown frequency: {flow.frequency}") from None
+    for _ in range(_MAX_STEPS):
+        d = advance_by_frequency(d, frequency)
+        yield d
 
 
 def occurrences(flow: Flow, start: date, end: date) -> list[date]:
     """Dates in ``[start, end]`` on which ``flow`` moves money.
 
-    A flow whose first date is already past is overdue: one catch-up payment
-    is placed on ``start`` (when ``carry_overdue``), then the regular schedule
-    resumes with the first date strictly after ``start``.
+    A flow whose first date is already past is overdue (when ``carry_overdue``):
+
+    * ``auto_post`` flows follow the daily auto-post job, which posts one due
+      period per run and advances the due date one step. Every missed period
+      is therefore projected, one per day starting on ``start``, until the
+      schedule has caught up.
+    * other flows wait for the user: one catch-up payment is placed on
+      ``start``, then the regular schedule resumes with the first date
+      strictly after ``start``.
     """
     if end < start:
         return []
-    if flow.frequency is not None and flow.frequency not in _STEPS:
-        raise ValueError(f"Unknown frequency: {flow.frequency}")
 
     def allowed(d: date) -> bool:
         return flow.end_date is None or d <= flow.end_date
 
     out: list[date] = []
+    if flow.frequency is not None and flow.auto_post and flow.carry_overdue:
+        previous = start - timedelta(days=1)
+        for d in scheduled_dates(flow):
+            if not allowed(d):
+                break
+            posted = max(d, previous + timedelta(days=1))
+            if posted > end:
+                break
+            out.append(posted)
+            previous = posted
+        return out
+
     overdue = flow.first_date < start
     if overdue and flow.carry_overdue and allowed(flow.first_date):
         out.append(start)
@@ -139,8 +155,7 @@ def occurrences(flow: Flow, start: date, end: date) -> list[date]:
             out.append(flow.first_date)
         return out
 
-    for k in range(_MAX_STEPS):
-        d = _scheduled(flow, k)
+    for d in scheduled_dates(flow):
         if d > end or not allowed(d):
             break
         # After a catch-up payment the schedule resumes strictly after start.

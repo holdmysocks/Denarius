@@ -122,7 +122,8 @@ class PayeeSuggestion(BaseModel):
     description: str
     type: TransactionType
     category_id: Optional[uuid.UUID] = None
-    account_id: uuid.UUID
+    # Null when the account last used has since been deleted or deactivated.
+    account_id: Optional[uuid.UUID] = None
     expense_account_id: Optional[uuid.UUID] = None
     last_used: date
 

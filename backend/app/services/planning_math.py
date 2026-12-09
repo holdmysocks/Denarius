@@ -105,11 +105,17 @@ def safe_to_spend(
       (the caller passes active checking, savings and cash accounts).
     * fund allocations: money earmarked in sinking funds that live in one of
       those accounts (``(account_id, allocated)`` pairs; others are ignored).
+      Per account the deduction is capped at that account's balance (zero for
+      an overdrawn account): a fund allocated beyond the money in its own
+      account cannot claim money held in another account.
     * bills before next income: every bill/subscription occurrence on those
-      accounts dated on or before the next income date. Overdue items count
-      once, as due today. The next income date is the earliest income
-      occurrence from today on; with none inside ``window_days`` the window is
-      simply the next ``window_days`` days.
+      accounts dated from today up to and including the next income date.
+      Overdue items count as due today (auto-posted items once per missed
+      period, as they will be posted). The next income date is the earliest
+      income occurrence *after* today: income due today or overdue has not
+      arrived yet and cannot end the window, so the window runs to the
+      occurrence that follows it. With none inside ``window_days`` the window
+      is simply the next ``window_days`` days and the date is ``None``.
 
     The result may be negative: more is committed than is on hand.
     """
@@ -121,9 +127,9 @@ def safe_to_spend(
     for flow in relevant:
         if flow.amount <= 0:
             continue
-        dates = occurrences(flow, today, horizon)
-        if dates and (next_income is None or dates[0] < next_income):
-            next_income = dates[0]
+        upcoming_income = [d for d in occurrences(flow, today, horizon) if d > today]
+        if upcoming_income and (next_income is None or upcoming_income[0] < next_income):
+            next_income = upcoming_income[0]
     window_end = next_income or horizon
 
     bills: list[UpcomingBill] = []
@@ -135,7 +141,13 @@ def safe_to_spend(
     bills.sort(key=lambda b: (b.date, b.name))
 
     liquid = sum((a.balance for a in liquid_accounts), ZERO)
-    earmarked = sum((amt for acct, amt in fund_allocations if acct in liquid_ids), ZERO)
+    allocated: dict[str, Decimal] = {}
+    for account_id, amount in fund_allocations:
+        if account_id in liquid_ids:
+            allocated[account_id] = allocated.get(account_id, ZERO) + amount
+    earmarked = sum(
+        (min(allocated.get(a.id, ZERO), max(a.balance, ZERO)) for a in liquid_accounts), ZERO
+    )
     upcoming = sum((b.amount for b in bills), ZERO)
     return SafeToSpend(
         amount=liquid - earmarked - upcoming,

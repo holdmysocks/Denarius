@@ -463,6 +463,7 @@ export default function ScenarioPanel() {
   const [months, setMonths] = useState(12);
   const [metric, setMetric] = useState<"liquid" | "net_worth">("liquid");
   const [editor, setEditor] = useState<{ scenario: Scenario | null } | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const selected = scenarios.find((s) => s.id === selectedId) ?? null;
   const adjustments = selected?.adjustments ?? NO_ADJUSTMENTS;
@@ -487,8 +488,18 @@ export default function ScenarioPanel() {
 
   async function handleDelete() {
     if (!selected || !window.confirm(`Delete scenario "${selected.name}"?`)) return;
-    await deleteScenario.mutateAsync(selected.id);
-    setSelectedId(BASELINE);
+    setDeleteError(null);
+    try {
+      await deleteScenario.mutateAsync(selected.id);
+      setSelectedId(BASELINE);
+    } catch {
+      setDeleteError("Failed to delete the scenario. Please try again.");
+    }
+  }
+
+  function selectScenario(id: string) {
+    setDeleteError(null);
+    setSelectedId(id);
   }
 
   return (
@@ -508,7 +519,7 @@ export default function ScenarioPanel() {
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
-          <Select value={selected ? selected.id : BASELINE} onValueChange={setSelectedId}>
+          <Select value={selected ? selected.id : BASELINE} onValueChange={selectScenario}>
             <SelectTrigger className="w-56 h-9" aria-label="Scenario">
               <SelectValue />
             </SelectTrigger>
@@ -526,7 +537,7 @@ export default function ScenarioPanel() {
               <button onClick={() => setEditor({ scenario: selected })} className="p-1.5 rounded text-muted-foreground hover:text-foreground" aria-label="Edit scenario">
                 <Pencil className="h-4 w-4" />
               </button>
-              <button onClick={handleDelete} className="p-1.5 rounded text-muted-foreground hover:text-destructive" aria-label="Delete scenario">
+              <button onClick={handleDelete} disabled={deleteScenario.isPending} className="p-1.5 rounded text-muted-foreground hover:text-destructive" aria-label="Delete scenario">
                 <Trash2 className="h-4 w-4" />
               </button>
             </>
@@ -548,6 +559,12 @@ export default function ScenarioPanel() {
             </div>
           </div>
         </div>
+
+        {deleteError && (
+          <p className="text-xs text-destructive" role="alert">
+            {deleteError}
+          </p>
+        )}
 
         {selected && (
           <ul className="text-sm space-y-0.5 list-disc pl-5 text-muted-foreground">

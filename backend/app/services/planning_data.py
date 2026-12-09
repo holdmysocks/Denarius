@@ -32,7 +32,11 @@ LOW_BALANCE_ALERT_DAYS = 30
 
 
 def flow_from_item(item: RecurringItem) -> Flow:
-    """Income adds to the account; bills and subscriptions take from it."""
+    """Income adds to the account; bills and subscriptions take from it.
+
+    The schedule runs from ``next_due_date`` alone: ``day_of_month`` is not
+    read when a real item's due date advances, so it is not read here either.
+    """
     sign = Decimal(1) if item.type == RecurringType.income else Decimal(-1)
     return Flow(
         id=str(item.id),
@@ -42,7 +46,7 @@ def flow_from_item(item: RecurringItem) -> Flow:
         first_date=item.next_due_date,
         frequency=item.frequency.value,
         kind=item.type.value,
-        day_of_month=item.day_of_month,
+        auto_post=bool(item.auto_post),
     )
 
 
