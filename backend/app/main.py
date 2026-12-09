@@ -20,6 +20,7 @@ from app.routers import (
     shortcuts, notifications,
 )
 from app.routers import export as export_router_module
+from app.routers import subscriptions
 from app.scheduler.setup import start_scheduler, stop_scheduler
 
 logging.basicConfig(level=logging.INFO)
@@ -161,4 +162,5 @@ app.include_router(users.router, prefix=PREFIX)
 app.include_router(system.router, prefix=PREFIX)
 app.include_router(shortcuts.router, prefix=PREFIX)
 app.include_router(notifications.router, prefix=PREFIX)
+app.include_router(subscriptions.router, prefix=PREFIX)
 app.include_router(export_router_module.router, prefix=PREFIX)
