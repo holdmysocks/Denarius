@@ -27,3 +27,5 @@ nimbalyst-local/
 .AppleDesktop
 .Spotlight-V100
 .Trashes
+# Receipt images written by a dev backend
+backend/receipts/

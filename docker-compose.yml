@@ -91,9 +91,17 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-denarius}
       # Push notification contact; empty uses the first admin's email.
       VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      # Receipt capture: where images are stored (the denarius_receipts volume),
+      # the upload size limit and the Tesseract languages used to read them.
+      RECEIPTS_DIR: /app/receipts
+      RECEIPT_MAX_UPLOAD_MB: ${RECEIPT_MAX_UPLOAD_MB:-15}
+      RECEIPT_OCR_LANGUAGES: ${RECEIPT_OCR_LANGUAGES:-eng}
     volumes:
       - ./backups:/app/backups
       - denarius_secrets:/run/secrets:ro
+      # Created automatically by the first deploy that includes it; existing
+      # installs need no manual step.
+      - denarius_receipts:/app/receipts
     networks:
       - denarius_net
     depends_on:
@@ -142,6 +150,8 @@ services:
     volumes:
       - ./backups:/backups
       - denarius_secrets:/run/secrets:ro
+      # Read-only: backup.sh mirrors receipt images into ./backups/receipts.
+      - denarius_receipts:/receipts:ro
     networks:
       - denarius_net
     depends_on:
@@ -157,3 +167,4 @@ networks:
 volumes:
   denarius_db_data:
   denarius_secrets:
+  denarius_receipts:

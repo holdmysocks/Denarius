@@ -51,6 +51,11 @@ import { PayeeInput } from "@/components/transactions/PayeeInput";
 import { QuickAddBar } from "@/components/transactions/QuickAddBar";
 import { RuleDialog } from "@/components/transactions/RuleDialog";
 import { splitError, toSplitInputs, type SplitRow } from "@/lib/splits";
+import { applyReceiptSuggestion, useReceiptLookup } from "@/api/receipts";
+import { ScanReceiptButton } from "@/components/receipts/ScanReceiptButton";
+import { ReceiptScanPanel } from "@/components/receipts/ReceiptScanPanel";
+import { ReceiptIndicator } from "@/components/receipts/ReceiptIndicator";
+import { useReceiptCapture } from "@/components/receipts/useReceiptCapture";
 
 const PAGE_SIZE = 20;
 
@@ -187,6 +192,19 @@ export default function TransactionsPage() {
   const transactions = useMemo(() => txData?.items ?? [], [txData]);
   const totalPages: number = txData?.pages ?? 1;
 
+  // Receipt capture: scan a photo into a pre-filled Add Transaction form.
+  const receipt = useReceiptCapture();
+  const transactionIds = useMemo(() => transactions.map((t) => t.id), [transactions]);
+  const { data: receiptsByTx = {} } = useReceiptLookup(transactionIds);
+
+  async function handleReceiptFile(file: File) {
+    const result = await receipt.scanFile(file);
+    if (!result) return;
+    setFormError(null);
+    setForm((current) => applyReceiptSuggestion(addOpen ? current : emptyForm(timezone), result.suggestion));
+    setAddOpen(true);
+  }
+
   // Once the highlighted transaction is in the loaded list, hold the flash
   // for 2.5s and then fade. If it never loads (e.g., wrong description match)
   // give up after 6s so the state doesn't leak.
@@ -239,7 +257,8 @@ export default function TransactionsPage() {
 
   async function submitAddPayload(payload: TransactionCreateInput) {
     try {
-      await createTx.mutateAsync(payload);
+      const created = await createTx.mutateAsync(payload);
+      await receipt.attachTo(created.id);
       setAddOpen(false);
       setForm(emptyForm(timezone));
       setOverridePromptOpen(false);
@@ -312,24 +331,27 @@ export default function TransactionsPage() {
           <h1 className="text-2xl font-bold tracking-tight">Transactions</h1>
           <p className="text-muted-foreground text-sm">Browse and manage your financial activity.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <Button variant="outline" className="flex items-center gap-2" onClick={handleExport} disabled={isExporting}>
             <Download className="h-4 w-4" />
             {isExporting ? "Exporting…" : "Export CSV"}
           </Button>
-          <Dialog open={addOpen} onOpenChange={setAddOpen}>
+          <ScanReceiptButton onFile={handleReceiptFile} isScanning={receipt.isScanning} />
+          <Dialog open={addOpen} onOpenChange={(o) => { setAddOpen(o); if (!o) receipt.discard(); }}>
           <DialogTrigger asChild>
             <Button className="flex items-center gap-2">
               <Plus className="h-4 w-4" />
               Add Transaction
             </Button>
           </DialogTrigger>
-          <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="max-w-[95vw] sm:max-w-md flex flex-col top-4 bottom-4 translate-y-0 sm:bottom-auto sm:top-[50svh] sm:-translate-y-1/2 sm:max-h-[85vh]">
+          <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className={cn("max-w-[95vw] sm:max-w-md flex flex-col top-4 bottom-4 translate-y-0 sm:bottom-auto sm:top-[50svh] sm:-translate-y-1/2 sm:max-h-[85vh]", receipt.scan && "sm:max-w-3xl")}>
             <DialogHeader>
               <DialogTitle>Add Transaction</DialogTitle>
             </DialogHeader>
             <form onSubmit={handleAddSubmit} className="flex flex-col min-h-0 flex-1">
               <div className="overflow-y-auto flex-1 min-h-0">
+              <div className={cn(receipt.scan && "sm:grid sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-4 sm:items-start")}>
+              {receipt.scan && <ReceiptScanPanel scan={receipt.scan} onRemove={receipt.discard} className="mt-2" />}
               <div className="space-y-4 py-2">
                 {formError && (
                   <div className="rounded-md bg-destructive/10 border border-destructive/30 text-destructive text-sm px-3 py-2">
@@ -434,6 +456,15 @@ export default function TransactionsPage() {
                     onChange={(e) => setForm({ ...form, notes: e.target.value })}
                   />
                 </div>
+                {!receipt.scan && (
+                  <ScanReceiptButton mode="upload" size="sm" onFile={handleReceiptFile} isScanning={receipt.isScanning} />
+                )}
+                {receipt.error && (
+                  <div className="rounded-md bg-destructive/10 border border-destructive/30 text-destructive text-sm px-3 py-2">
+                    {receipt.error}
+                  </div>
+                )}
+              </div>
               </div>
               </div>
               <DialogFooter className="pt-4">
@@ -449,6 +480,13 @@ export default function TransactionsPage() {
           </Dialog>
         </div>
       </div>
+
+      {receipt.error && !addOpen && (
+        <div className="rounded-md bg-destructive/10 border border-destructive/30 text-destructive text-sm px-3 py-2 flex items-start justify-between gap-3">
+          <span>{receipt.error}</span>
+          <button type="button" className="shrink-0 underline" onClick={receipt.clearError}>Dismiss</button>
+        </div>
+      )}
 
       {exportError && (
         <div className="rounded-md bg-destructive/10 border border-destructive/30 text-destructive text-sm px-3 py-2">
@@ -594,6 +632,7 @@ export default function TransactionsPage() {
                       expenseAccounts={expenseAccounts as ExpenseAccountOut[]}
                       categories={categories}
                       isHighlighted={tx.id === highlightedTxId}
+                      receiptIds={receiptsByTx[tx.id]}
                       onDelete={() => { setDeleteId(tx.id); setDeleteOpen(true); }}
                     />
                   ))}
@@ -679,7 +718,7 @@ export default function TransactionsPage() {
   );
 }
 
-function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlighted, onDelete }: { tx: TransactionOut; accounts: AccountOut[]; expenseAccounts: ExpenseAccountOut[]; categories: CategoryOut[]; isHighlighted?: boolean; onDelete: () => void }) {
+function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlighted, receiptIds, onDelete }: { receiptIds?: string[]; tx: TransactionOut; accounts: AccountOut[]; expenseAccounts: ExpenseAccountOut[]; categories: CategoryOut[]; isHighlighted?: boolean; onDelete: () => void }) {
   const updateTx = useUpdateTransaction(tx.id);
   const isPaired = isPairedTransaction(tx);
   const isPairedTransferLeg = isPairedTransfer(tx);
@@ -785,7 +824,10 @@ function TransactionRow({ tx, accounts, expenseAccounts, categories, isHighlight
     >
       <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{formatDate(tx.date)}</td>
       <td className="px-4 py-3 max-w-[200px]">
-        <div className="font-medium truncate">{tx.description}</div>
+        <div className="flex items-center gap-1">
+          <div className="font-medium truncate">{tx.description}</div>
+          <ReceiptIndicator attachmentIds={receiptIds} />
+        </div>
         {tx.expense_account_name && (
           <div className="flex items-center gap-1 mt-0.5">
             {tx.expense_account_color && (

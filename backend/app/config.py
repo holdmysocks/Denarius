@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     # Push request as the VAPID spec requires: "mailto:you@example.com" or
     # "https://your.host". Empty means "mailto:" plus the first admin's email.
     VAPID_SUBJECT: str = ""
+    # Receipt images live here; in Docker this is the denarius_receipts volume.
+    RECEIPTS_DIR: str = "/app/receipts"
+    RECEIPT_MAX_UPLOAD_MB: int = Field(default=15, ge=1, le=50)
+    # Tesseract language packs to use, "+"-separated (e.g. "eng+spa"). Each one
+    # must be installed in the backend image (tesseract-ocr-<lang>).
+    RECEIPT_OCR_LANGUAGES: str = "eng"
 
     @property
     def allowed_origins_list(self) -> list[str]:

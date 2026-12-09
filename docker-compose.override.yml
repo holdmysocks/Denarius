@@ -4,6 +4,8 @@ services:
   backend:
     volumes:
       - ./backend:/app
+      # Keep receipts in the named volume rather than the bind-mounted source.
+      - denarius_receipts:/app/receipts
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     environment:
       ENVIRONMENT: development

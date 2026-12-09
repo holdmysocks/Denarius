@@ -17,4 +17,5 @@ from . import (  # noqa: F401
     shortcut_settings,
     push_subscription,
     transaction_rule,
+    attachment,
 )

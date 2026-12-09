@@ -13,6 +13,7 @@ from app.models.user import User, UserRole
 from app.models.transaction import Transaction
 from app.models.recurring_item import RecurringItem
 from app.models.extra_expense import ExtraExpense
+from app.models.attachment import Attachment
 from app.schemas.auth import UserOut, UserPreferencesUpdate
 from app.utils.security import hash_password
 
@@ -245,6 +246,9 @@ async def delete_user_permanently(
     )
     await db.execute(
         sa_update(ExtraExpense).where(ExtraExpense.created_by == user_id).values(created_by=admin.id)
+    )
+    await db.execute(
+        sa_update(Attachment).where(Attachment.user_id == user_id).values(user_id=admin.id)
     )
     # refresh_tokens, api_keys and shortcut_settings have ondelete=CASCADE —
     # they'll be removed automatically.
