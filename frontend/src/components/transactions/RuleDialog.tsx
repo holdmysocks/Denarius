@@ -147,11 +147,11 @@ function RuleForm({
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
-          <Label>Amount from (optional)</Label>
+          <Label>Amount from</Label>
           <Input type="number" step="0.01" min="0" placeholder="Any" value={amountMin} onChange={(e) => setAmountMin(e.target.value)} />
         </div>
         <div className="space-y-1">
-          <Label>Amount to (optional)</Label>
+          <Label>Amount to</Label>
           <Input type="number" step="0.01" min="0" placeholder="Any" value={amountMax} onChange={(e) => setAmountMax(e.target.value)} />
         </div>
       </div>
@@ -169,7 +169,7 @@ function RuleForm({
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="space-y-1">
-          <Label>Set asset account (optional)</Label>
+          <Label>Asset account</Label>
           <SearchableSelect
             value={accountId}
             onValueChange={setAccountId}
@@ -178,7 +178,7 @@ function RuleForm({
           />
         </div>
         <div className="space-y-1">
-          <Label>Set expense account (optional)</Label>
+          <Label>Expense account</Label>
           <SearchableSelect
             value={expenseAccountId}
             onValueChange={setExpenseAccountId}
@@ -191,7 +191,7 @@ function RuleForm({
         </div>
       </div>
       <p className="text-xs text-muted-foreground">
-        The asset account is used by quick add and Shortcuts when you don't name one.
+        Both are optional. The asset account is used by quick add and Shortcuts when you don&apos;t name one.
       </p>
       <div className="space-y-1">
         <Label>Name (optional)</Label>
