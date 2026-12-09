@@ -16,4 +16,5 @@ from . import (  # noqa: F401
     api_key,
     shortcut_settings,
     push_subscription,
+    planning,
 )

@@ -41,6 +41,8 @@ class Account(Base, UUIDMixin, TimestampMixin):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     color: Mapped[str] = mapped_column(String(7), nullable=False, default="#6B7280")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Cash-flow calendar: warn when the projected balance drops below this.
+    low_balance_threshold: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
     linked_mortgage_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("accounts.id", ondelete="SET NULL"),

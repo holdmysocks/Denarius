@@ -1,0 +1,358 @@
+"""What-if scenarios: adjustments overlaid on the baseline projection.
+
+Pure. A scenario is a list of adjustment dicts (validated by
+``app.schemas.planning``); nothing here reads or writes the database, so a
+scenario can never alter real data.
+"""
+
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+
+from dateutil.relativedelta import relativedelta
+
+from app.models.account import AccountType
+from app.services.networth_service import classify_account_balance
+from app.services.projection import (
+    _MAX_STEPS,
+    _STEPS,
+    Flow,
+    Projection,
+    ProjectionAccount,
+    _scheduled,
+    project_daily,
+)
+
+ZERO = Decimal("0.00")
+_CENT = Decimal("0.01")
+_MAX_LOAN_MONTHS = 1200
+
+
+def _q(value: Decimal) -> Decimal:
+    return value.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+@dataclass(frozen=True)
+class ScenarioAccount:
+    id: str
+    name: str
+    type: AccountType
+    balance: Decimal
+    liquid: bool
+
+
+@dataclass(frozen=True)
+class Loan:
+    """An amortising debt, taken from its current balance forward."""
+
+    account_id: str
+    name: str
+    balance: Decimal  # amount owed, positive
+    annual_rate: Decimal  # percent, e.g. 6.5
+    payment: Decimal  # regular monthly payment incl. any standing extra
+    next_payment_date: date
+
+
+@dataclass(frozen=True)
+class ExtraPayment:
+    amount: Decimal
+    start_date: date
+    monthly: bool
+
+
+@dataclass(frozen=True)
+class LoanRow:
+    date: date
+    interest: Decimal
+    principal: Decimal
+    balance: Decimal
+
+
+@dataclass(frozen=True)
+class LoanSchedule:
+    loan: Loan
+    rows: list[LoanRow]
+    payoff_date: date | None  # None: never paid off within the cap
+    total_interest: Decimal
+
+    def balance_on(self, d: date) -> Decimal:
+        balance = self.loan.balance
+        for row in self.rows:
+            if row.date > d:
+                break
+            balance = row.balance
+        return balance
+
+
+def next_payment_date(start_date: date, today: date) -> date:
+    """First monthly anniversary of ``start_date`` strictly after ``today``."""
+    months = (today.year - start_date.year) * 12 + (today.month - start_date.month)
+    k = max(1, months)
+    d = start_date + relativedelta(months=k)
+    while d <= today:
+        k += 1
+        d = start_date + relativedelta(months=k)
+    return d
+
+
+def amortize(loan: Loan, extras: list[ExtraPayment] | None = None) -> LoanSchedule:
+    """Pay the loan down month by month. Extras go entirely to principal.
+
+    A monthly extra applies to every payment dated on or after its start; a
+    one-off extra is applied with the first payment on or after its date.
+    """
+    extras = extras or []
+    monthly_rate = loan.annual_rate / Decimal("1200")
+    balance = loan.balance
+    rows: list[LoanRow] = []
+    total_interest = ZERO
+    payoff: date | None = None
+    previous: date | None = None
+
+    for k in range(_MAX_LOAN_MONTHS):
+        if balance <= 0:
+            break
+        d = loan.next_payment_date + relativedelta(months=k)
+        extra = ZERO
+        for e in extras:
+            if e.monthly:
+                if e.start_date <= d:
+                    extra += e.amount
+            elif e.start_date <= d and (previous is None or e.start_date > previous):
+                extra += e.amount
+        interest = _q(balance * monthly_rate)
+        principal = min(max(loan.payment - interest, ZERO) + extra, balance)
+        balance = _q(balance - principal)
+        total_interest += interest
+        rows.append(LoanRow(d, interest, principal, balance))
+        previous = d
+        if balance <= 0:
+            payoff = d
+    return LoanSchedule(loan, rows, payoff, _q(total_interest))
+
+
+def split_flow(flow: Flow, at: date) -> tuple[Flow | None, Flow | None]:
+    """Cut a flow into the part before ``at`` and the part from ``at`` on.
+
+    The second part keeps the original schedule (same dates, same month-end
+    behaviour) — only what happens on those dates can then be changed.
+    """
+    if at <= flow.first_date:
+        return None, flow
+    last_before = at - timedelta(days=1)
+    before = replace(
+        flow, end_date=min(flow.end_date, last_before) if flow.end_date else last_before
+    )
+    if flow.frequency is None:
+        return before, None
+    for k in range(_MAX_STEPS):
+        d = _scheduled(flow, k)
+        if flow.end_date and d > flow.end_date:
+            return before, None
+        if d >= at:
+            day = flow.day_of_month
+            if day is None and _STEPS[flow.frequency][0] == "months":
+                day = flow.first_date.day
+            return before, replace(flow, first_date=d, day_of_month=day, carry_overdue=False)
+    return before, None
+
+
+def apply_adjustments(
+    flows: list[Flow], adjustments: list[dict], today: date
+) -> tuple[list[Flow], dict[str, list[ExtraPayment]]]:
+    """Return the adjusted flow list and extra loan payments per loan account."""
+    result = list(flows)
+    loan_extras: dict[str, list[ExtraPayment]] = {}
+
+    def replace_item(item_id: str, at: date, new_amount: Decimal | None) -> None:
+        for index, flow in enumerate(result):
+            if flow.id != item_id:
+                continue
+            before, after = split_flow(flow, at)
+            parts: list[Flow] = []
+            if before is not None:
+                parts.append(before)
+            if after is not None and new_amount is not None:
+                sign = Decimal(-1) if flow.amount < 0 else Decimal(1)
+                parts.append(replace(after, id=f"{flow.id}:adjusted", amount=sign * new_amount))
+            result[index : index + 1] = parts
+            return
+
+    for n, adj in enumerate(adjustments):
+        kind = adj["type"]
+        if kind == "income_change":
+            replace_item(str(adj["recurring_item_id"]), adj["start_date"], adj["new_amount"])
+        elif kind == "remove_recurring":
+            replace_item(str(adj["recurring_item_id"]), adj.get("start_date") or today, None)
+        elif kind in ("one_off", "add_recurring"):
+            sign = Decimal(1) if adj["direction"] == "income" else Decimal(-1)
+            result.append(
+                Flow(
+                    id=f"scenario:{n}",
+                    name=adj["name"],
+                    account_id=str(adj["account_id"]),
+                    amount=sign * adj["amount"],
+                    first_date=adj["date"] if kind == "one_off" else adj["start_date"],
+                    frequency=None if kind == "one_off" else adj["frequency"],
+                    end_date=None if kind == "one_off" else adj.get("end_date"),
+                    kind="scenario",
+                    carry_overdue=False,
+                )
+            )
+        elif kind == "extra_loan_payment":
+            monthly = adj["frequency"] == "monthly"
+            loan_extras.setdefault(str(adj["loan_account_id"]), []).append(
+                ExtraPayment(adj["amount"], adj["start_date"], monthly)
+            )
+            if adj.get("source_account_id"):
+                result.append(
+                    Flow(
+                        # tagged so the payments can stop once the loan is gone
+                        id=f"scenario:{n}:loan:{adj['loan_account_id']}",
+                        name=adj.get("name") or "Extra loan payment",
+                        account_id=str(adj["source_account_id"]),
+                        amount=-adj["amount"],
+                        first_date=adj["start_date"],
+                        frequency="monthly" if monthly else None,
+                        kind="scenario",
+                        carry_overdue=False,
+                    )
+                )
+        else:
+            raise ValueError(f"Unknown adjustment type: {kind}")
+    return result, loan_extras
+
+
+@dataclass(frozen=True)
+class SeriesPoint:
+    date: date
+    liquid: Decimal
+    net_worth: Decimal
+
+
+@dataclass(frozen=True)
+class LoanComparison:
+    account_id: str
+    name: str
+    baseline_payoff_date: date | None
+    scenario_payoff_date: date | None
+    months_saved: int
+    baseline_interest: Decimal
+    scenario_interest: Decimal
+    interest_saved: Decimal
+
+
+@dataclass(frozen=True)
+class ScenarioSide:
+    points: list[SeriesPoint]
+    min_liquid: Decimal
+    min_liquid_date: date
+
+
+@dataclass(frozen=True)
+class ScenarioResult:
+    start: date
+    end: date
+    baseline: ScenarioSide
+    scenario: ScenarioSide
+    loans: list[LoanComparison]
+
+    @property
+    def liquid_delta(self) -> Decimal:
+        return self.scenario.points[-1].liquid - self.baseline.points[-1].liquid
+
+    @property
+    def net_worth_delta(self) -> Decimal:
+        return self.scenario.points[-1].net_worth - self.baseline.points[-1].net_worth
+
+
+def _side(
+    accounts: list[ScenarioAccount],
+    projection: Projection,
+    schedules: dict[str, LoanSchedule],
+    point_dates: list[date],
+) -> ScenarioSide:
+    by_date = {day.date: day for day in projection.days}
+    points: list[SeriesPoint] = []
+    for d in point_dates:
+        day = by_date[d]
+        net_worth = ZERO
+        for account in accounts:
+            if account.id in schedules:
+                net_worth -= schedules[account.id].balance_on(d)
+                continue
+            is_asset, value = classify_account_balance(
+                account.type, day.accounts[account.id].balance
+            )
+            net_worth += value if is_asset else -value
+        points.append(SeriesPoint(d, day.balance, net_worth))
+    lowest = min(projection.days, key=lambda day: (day.balance, day.date))
+    return ScenarioSide(points, lowest.balance, lowest.date)
+
+
+def project_scenario(
+    accounts: list[ScenarioAccount],
+    flows: list[Flow],
+    loans: list[Loan],
+    adjustments: list[dict],
+    today: date,
+    months: int,
+) -> ScenarioResult:
+    """Baseline vs. scenario over ``months`` months, sampled monthly.
+
+    Loan balances follow their amortisation schedule; every other account
+    moves only with its scheduled flows. Regular loan payments are assumed to
+    already exist as recurring bills, so only *extra* payments are taken from
+    cash here.
+    """
+    if months < 1:
+        raise ValueError("months must be at least 1")
+    end = today + relativedelta(months=months)
+    days = (end - today).days + 1
+    point_dates = [today + relativedelta(months=k) for k in range(months + 1)]
+
+    adjusted_flows, loan_extras = apply_adjustments(flows, adjustments, today)
+
+    base_schedules = {loan.account_id: amortize(loan) for loan in loans}
+    scen_schedules = {
+        loan.account_id: amortize(loan, loan_extras.get(loan.account_id)) for loan in loans
+    }
+
+    # Extra payments drawn from a cash account stop when the loan is paid off.
+    for index, flow in enumerate(adjusted_flows):
+        if ":loan:" not in flow.id:
+            continue
+        schedule = scen_schedules.get(flow.id.split(":loan:")[1])
+        if schedule and schedule.payoff_date:
+            adjusted_flows[index] = replace(flow, end_date=schedule.payoff_date)
+
+    loan_ids = set(base_schedules)
+    cash = [
+        ProjectionAccount(a.id, a.name, a.balance, None, in_total=a.liquid)
+        for a in accounts
+        if a.id not in loan_ids
+    ]
+    baseline = _side(accounts, project_daily(cash, flows, today, days), base_schedules, point_dates)
+    scenario = _side(
+        accounts, project_daily(cash, adjusted_flows, today, days), scen_schedules, point_dates
+    )
+
+    comparisons: list[LoanComparison] = []
+    for loan in loans:
+        base, scen = base_schedules[loan.account_id], scen_schedules[loan.account_id]
+        months_saved = (
+            len(base.rows) - len(scen.rows) if base.payoff_date and scen.payoff_date else 0
+        )
+        comparisons.append(
+            LoanComparison(
+                loan.account_id,
+                loan.name,
+                base.payoff_date,
+                scen.payoff_date,
+                months_saved,
+                base.total_interest,
+                scen.total_interest,
+                base.total_interest - scen.total_interest,
+            )
+        )
+    return ScenarioResult(today, end, baseline, scenario, comparisons)
