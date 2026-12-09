@@ -1,7 +1,7 @@
 """Add subscription_dismissals: ignored subscription suggestions and dismissed price changes
 
 Revision ID: 0031
-Revises: 0027
+Revises: 0030
 Create Date: 2026-12-09 00:00:00.000000
 """
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "0031"
-down_revision = "0027"
+down_revision = "0030"
 branch_labels = None
 depends_on = None
 

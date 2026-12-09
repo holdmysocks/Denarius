@@ -1,7 +1,7 @@
 """Add attachments table for receipt images
 
 Revision ID: 0029
-Revises: 0027
+Revises: 0028
 Create Date: 2026-12-09 00:00:00.000000
 """
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "0029"
-down_revision = "0027"
+down_revision = "0028"
 branch_labels = None
 depends_on = None
 

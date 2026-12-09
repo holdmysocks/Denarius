@@ -1,7 +1,7 @@
 """Add sinking funds, what-if scenarios, low-balance thresholds and their push toggle
 
 Revision ID: 0030
-Revises: 0027
+Revises: 0029
 Create Date: 2026-12-09 00:00:00.000000
 """
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 revision = "0030"
-down_revision = "0027"
+down_revision = "0029"
 branch_labels = None
 depends_on = None
 
