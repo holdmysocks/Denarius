@@ -712,7 +712,7 @@ function PreferencesTab() {
 }
 
 // ---- Data Tab ----
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
 
 const EXPORT_ITEMS = [
   { key: "include_categories", label: "Categories" },

@@ -14,6 +14,8 @@
  *   category  a category's full name; a unique prefix (3+ letters) only when it
  *             is the one word left over; `#name` forces a prefix match
  *   account   an account name; `@name` matches by prefix
+ *   expense   an expense account's full name ("sams club" finds "Sam's Club")
+ * Names match whole words, ignoring case and apostrophes.
  * Whatever is left becomes the payee / description, in its original order.
  */
 
@@ -31,6 +33,8 @@ export interface QuickAddAccount {
 export interface QuickAddContext {
   categories: QuickAddCategory[];
   accounts: QuickAddAccount[];
+  /** Where the money was spent (the app's expense accounts), e.g. "Sam's Club". */
+  expenseAccounts?: QuickAddAccount[];
   /** The app's current date, YYYY-MM-DD. */
   today: string;
   /**
@@ -47,6 +51,7 @@ export interface QuickAddResult {
   typeIsExplicit: boolean;
   categoryId: string | null;
   accountId: string | null;
+  expenseAccountId: string | null;
   date: string;
   /** True when the input named a date; otherwise `date` is today. */
   dateIsExplicit: boolean;
@@ -205,6 +210,11 @@ function parseDateToken(token: string, today: string, dayFirst: boolean, isLast:
   return parseNumericDate(word, today, dayFirst);
 }
 
+/** How a word is compared with a name: case and apostrophes do not matter ("sams" = "Sam's"). */
+function normalizeWord(word: string): string {
+  return word.toLowerCase().replace(/['‘’`]/g, "");
+}
+
 /** Longest run of tokens that spells a whole name; returns [start, length, item]. */
 function findFullName<T extends { name: string }>(
   words: string[],
@@ -213,10 +223,10 @@ function findFullName<T extends { name: string }>(
 ): [number, number, T] | null {
   let best: [number, number, T] | null = null;
   for (const item of items) {
-    const nameWords = item.name.toLowerCase().split(/\s+/).filter(Boolean);
+    const nameWords = item.name.split(/\s+/).map(normalizeWord).filter(Boolean);
     if (nameWords.length === 0) continue;
     for (let start = 0; start + nameWords.length <= words.length; start++) {
-      const fits = nameWords.every((w, i) => free[start + i] && words[start + i] === w);
+      const fits = nameWords.every((w, i) => free[start + i] && normalizeWord(words[start + i]) === w);
       if (fits && (!best || nameWords.length > best[1])) best = [start, nameWords.length, item];
     }
   }
@@ -238,6 +248,7 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
   let sign: string | undefined;
   let categoryId: string | null = null;
   let accountId: string | null = null;
+  let expenseAccountId: string | null = null;
   let date: string | null = null;
 
   const dayFirst = context.dayFirst ?? localeIsDayFirst();
@@ -320,6 +331,14 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
       for (let i = 0; i < hit[1]; i++) free[hit[0] + i] = false;
     }
   }
+  // After the category, so a word that is both ("Groceries") stays the category.
+  {
+    const hit = findFullName(words, free, context.expenseAccounts ?? []);
+    if (hit) {
+      expenseAccountId = hit[2].id;
+      for (let i = 0; i < hit[1]; i++) free[hit[0] + i] = false;
+    }
+  }
   // A unique category prefix ("groc" -> Groceries), but only when it is the
   // one word left over: in "30 car wash" the "car" is part of the payee.
   if (categoryId === null) {
@@ -344,6 +363,7 @@ export function parseQuickAdd(input: string, context: QuickAddContext): QuickAdd
     typeIsExplicit,
     categoryId,
     accountId,
+    expenseAccountId,
     date: date ?? context.today,
     dateIsExplicit: date !== null,
     description: tokens.filter((_, index) => free[index]).join(" "),

@@ -250,3 +250,47 @@ describe("parseQuickAdd", () => {
     expect(parse("42.50 groceries lid yesterday").rest).toBe("42.50 groceries yesterday");
   });
 });
+
+describe("expense accounts", () => {
+  const shop = {
+    ...context,
+    accounts: [...context.accounts, { id: "ppmc", name: "PayPal Mastercard" }],
+    expenseAccounts: [
+      { id: "sams", name: "Sam's Club" },
+      { id: "costco", name: "Costco" },
+    ],
+  };
+  const parseShop = (input: string) => parseQuickAdd(input, shop);
+
+  it("reads amount, category, expense account, account and date from one line", () => {
+    const result = parseShop("121.43 groceries sams club paypal mastercard yesterday");
+    expect(result.amount).toBe(121.43);
+    expect(result.categoryId).toBe("groceries");
+    expect(result.expenseAccountId).toBe("sams");
+    expect(result.accountId).toBe("ppmc");
+    expect(result.dateIsExplicit).toBe(true);
+    expect(result.description).toBe("");
+  });
+
+  it("matches with or without the apostrophe, in any case", () => {
+    expect(parseShop("20 sam's club").expenseAccountId).toBe("sams");
+    expect(parseShop("20 SAMS CLUB").expenseAccountId).toBe("sams");
+    expect(parseShop("20 Sam’s Club").expenseAccountId).toBe("sams");
+  });
+
+  it("keeps other words as the description", () => {
+    const result = parseShop("18 costco hot dogs");
+    expect(result.expenseAccountId).toBe("costco");
+    expect(result.description).toBe("hot dogs");
+  });
+
+  it("needs the whole name", () => {
+    const result = parseShop("20 sams");
+    expect(result.expenseAccountId).toBeNull();
+    expect(result.description).toBe("sams");
+  });
+
+  it("is null when no expense accounts are known", () => {
+    expect(parse("20 sams club").expenseAccountId).toBeNull();
+  });
+});

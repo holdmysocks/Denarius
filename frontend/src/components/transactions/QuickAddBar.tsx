@@ -3,6 +3,7 @@ import { Zap } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { useAccounts } from "@/api/accounts";
 import { useCategories } from "@/api/categories";
+import { useExpenseAccounts } from "@/api/expenseAccounts";
 import { useRuleMatch } from "@/api/rules";
 import { useCreateTransaction, usePayees } from "@/api/transactions";
 import { localeIsDayFirst, parseQuickAdd } from "@/lib/quickAdd";
@@ -32,6 +33,8 @@ export function QuickAddBar({ className }: { className?: string }) {
   const { timezone } = useSettingsStore();
   const { data: accounts = [] } = useAccounts();
   const { data: categories = [] } = useCategories();
+  const { data: allExpenseAccounts = [] } = useExpenseAccounts();
+  const expenseAccounts = useMemo(() => allExpenseAccounts.filter((a) => a.is_active), [allExpenseAccounts]);
   const createTx = useCreateTransaction();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -54,8 +57,8 @@ export function QuickAddBar({ className }: { className?: string }) {
 
   const today = todayString(timezone);
   const parsed = useMemo(
-    () => parseQuickAdd(text, { categories, accounts, today, dayFirst: DAY_FIRST }),
-    [text, categories, accounts, today],
+    () => parseQuickAdd(text, { categories, accounts, expenseAccounts, today, dayFirst: DAY_FIRST }),
+    [text, categories, accounts, expenseAccounts, today],
   );
 
   // Lookups run on the settled description; while it is still changing they
@@ -88,10 +91,21 @@ export function QuickAddBar({ className }: { className?: string }) {
     validAccount(history?.account_id) ??
     validAccount(lastAccount) ??
     (accounts.length === 1 ? accounts[0].id : null);
-  const expenseAccountId = rule?.expense_account_id ?? history?.expense_account_id ?? null;
+  const validExpenseAccount = (id: string | null | undefined) =>
+    id && expenseAccounts.some((a) => a.id === id) ? id : null;
+  // Expense accounts only apply to spending.
+  const expenseAccountId =
+    type === "expense"
+      ? (validExpenseAccount(parsed.expenseAccountId) ??
+        validExpenseAccount(rule?.expense_account_id) ??
+        validExpenseAccount(history?.expense_account_id))
+      : null;
 
   const categoryName = categories.find((c) => c.id === categoryId)?.name;
   const accountName = accounts.find((a) => a.id === accountId)?.name;
+  const expenseAccountName = expenseAccounts.find((a) => a.id === expenseAccountId)?.name;
+  // With nothing typed beyond names, the category doubles as the description.
+  const label = description || categoryName || null;
   const suggestions = description.length >= 2
     ? payees.filter((p) => p.description.toLowerCase() !== description.toLowerCase()).slice(0, 5)
     : [];
@@ -109,7 +123,6 @@ export function QuickAddBar({ className }: { className?: string }) {
     if (parsed.amount === null) return setError("Start with an amount, e.g. 42.50 groceries lidl");
     if (!accountId) return setError("Which account? Add @ and its name, e.g. @checking");
 
-    const label = description || categoryName || null;
     try {
       await createTx.mutateAsync({
         date: parsed.date,
@@ -177,7 +190,13 @@ export function QuickAddBar({ className }: { className?: string }) {
             <Field label={type === "income" ? "Income" : "Expense"} value={formatCurrency(parsed.amount)} />
           )}
           <Field label="Category" value={categoryName ?? "Uncategorized"} hint={categorySource} muted={!categoryName} />
-          <Field label="Payee" value={description || "—"} muted={!description} />
+          <Field
+            label="Description"
+            value={label ?? "—"}
+            hint={!description && label ? "from category" : undefined}
+            muted={!description}
+          />
+          {expenseAccountName && <Field label="Spent at" value={expenseAccountName} />}
           <Field label="Date" value={parsed.dateIsExplicit ? formatDate(parsed.date) : "Today"} />
           <Field label="Account" value={accountName ?? "add @account"} muted={!accountName} />
         </div>
