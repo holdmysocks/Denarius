@@ -1,5 +1,6 @@
 import uuid
 from decimal import Decimal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
@@ -21,6 +22,7 @@ from app.schemas.planning import (
 )
 from app.services.planning_data import (
     build_calendar,
+    credit_card_accounts,
     liquid_accounts,
     load_accounts,
     load_fund_allocations,
@@ -36,6 +38,17 @@ SAFE_TO_SPEND_FORMULA = (
     "Safe to spend = balances of your checking, savings and cash accounts "
     "− money earmarked in sinking funds held in those accounts "
     "(per account, never more than that account holds) "
+    "− bills and subscriptions due from today up to your next income date "
+    "(overdue ones included; income due today or overdue does not count as the next income; "
+    "if no income is scheduled in the next "
+    f"{SAFE_TO_SPEND_WINDOW_DAYS} days, bills due in the next {SAFE_TO_SPEND_WINDOW_DAYS} days)."
+)
+
+SAFE_TO_SPEND_FORMULA_WITH_CARDS = (
+    "Safe to spend = balances of your checking, savings and cash accounts "
+    "− money earmarked in sinking funds held in those accounts "
+    "(per account, never more than that account holds) "
+    "− current balances owed on your active credit cards "
     "− bills and subscriptions due from today up to your next income date "
     "(overdue ones included; income due today or overdue does not count as the next income; "
     "if no income is scheduled in the next "
@@ -143,13 +156,20 @@ async def set_low_balance_threshold(
 async def get_safe_to_spend(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    include_credit_cards: Annotated[
+        bool,
+        Query(description="Deduct current balances owed on active credit cards."),
+    ] = False,
 ):
     today = await get_app_date(db)
+    accounts = await load_accounts(db)
     result = safe_to_spend(
-        liquid_accounts(await load_accounts(db)),
+        liquid_accounts(accounts),
         await load_recurring_flows(db),
         await load_fund_allocations(db),
         today,
+        credit_card_accounts=credit_card_accounts(accounts),
+        include_credit_cards=include_credit_cards,
     )
     return SafeToSpendOut(
         as_of=today,
@@ -157,11 +177,17 @@ async def get_safe_to_spend(
         liquid_balance=_f(result.liquid_balance),
         fund_allocations=_f(result.fund_allocations),
         upcoming_bills=_f(result.upcoming_bills),
+        credit_card_due=_f(result.credit_card_due),
+        include_credit_cards=result.include_credit_cards,
         next_income_date=result.next_income_date,
         window_end=result.window_end,
         bills=[
             SafeToSpendBill(name=b.name, account_id=b.account_id, date=b.date, amount=_f(b.amount))
             for b in result.bills
         ],
-        formula=SAFE_TO_SPEND_FORMULA,
+        formula=(
+            SAFE_TO_SPEND_FORMULA_WITH_CARDS
+            if result.include_credit_cards
+            else SAFE_TO_SPEND_FORMULA
+        ),
     )
