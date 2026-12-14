@@ -75,3 +75,4 @@ class ForecastOut(BaseModel):
     # Categories carrying both a budget and an active recurring bill/subscription.
     # Counting both double-counts the same spend, so the UI warns on this.
     budget_overlap_count: int = 0
+    overlapping_budgets_excluded: bool = False

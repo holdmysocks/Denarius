@@ -1,6 +1,7 @@
 import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
@@ -87,6 +88,33 @@ def _group(key: str, label: str, lines: list[ForecastLine]) -> ForecastGroup:
     )
 
 
+def _build_budget_lines(
+    budgets: list[Budget],
+    expense_category_ids: set[uuid.UUID],
+    *,
+    exclude_overlapping: bool,
+) -> tuple[list[ForecastLine], int]:
+    budget_lines: list[ForecastLine] = []
+    overlap_count = 0
+    for budget in budgets:
+        if budget.category_id in expense_category_ids:
+            overlap_count += 1
+            if exclude_overlapping:
+                continue
+        budget_lines.append(
+            _line(
+                item_id=str(budget.id),
+                name=budget.category.name if budget.category else "Uncategorized",
+                source="budget",
+                frequency="monthly",
+                amount=budget.amount,
+                per_year=Decimal("12"),
+                category_name=budget.category.name if budget.category else None,
+            )
+        )
+    return budget_lines, overlap_count
+
+
 @router.get("", response_model=ForecastOut)
 async def get_forecast(
     include_budgets: bool = Query(
@@ -98,6 +126,15 @@ async def get_forecast(
     ),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    exclude_overlapping_budgets: Annotated[
+        bool,
+        Query(
+            description=(
+                "Skip category budgets whose category already has an active "
+                "recurring bill or subscription."
+            )
+        ),
+    ] = False,
 ):
     """Normalised monthly/yearly income vs. expenses.
 
@@ -176,6 +213,7 @@ async def get_forecast(
 
     resolved_budget_month: date | None = None
     overlap_count = 0
+    overlapping_excluded = include_budgets and exclude_overlapping_budgets
     if include_budgets:
         resolved_budget_month = first_of_month(budget_month or today)
         budgets_result = await db.execute(
@@ -187,21 +225,11 @@ async def get_forecast(
                 Category.deleted_at.is_(None),
             )
         )
-        budget_lines: list[ForecastLine] = []
-        for budget in budgets_result.scalars().all():
-            if budget.category_id in expense_category_ids:
-                overlap_count += 1
-            budget_lines.append(
-                _line(
-                    item_id=str(budget.id),
-                    name=budget.category.name if budget.category else "Uncategorized",
-                    source="budget",
-                    frequency="monthly",
-                    amount=budget.amount,
-                    per_year=Decimal("12"),
-                    category_name=budget.category.name if budget.category else None,
-                )
-            )
+        budget_lines, overlap_count = _build_budget_lines(
+            list(budgets_result.scalars().all()),
+            expense_category_ids,
+            exclude_overlapping=exclude_overlapping_budgets,
+        )
         expense_groups.append(_group("budgets", "Category Budgets", budget_lines))
 
     income = _group("income", "Income", income_lines)
@@ -221,6 +249,7 @@ async def get_forecast(
         budgets_included=include_budgets,
         budget_month=resolved_budget_month,
         budget_overlap_count=overlap_count,
+        overlapping_budgets_excluded=overlapping_excluded,
     )
 
 

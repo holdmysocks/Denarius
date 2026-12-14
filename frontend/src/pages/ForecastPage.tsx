@@ -165,11 +165,91 @@ function GroupCard({
   );
 }
 
+export function BudgetInclusionCard({
+  includeBudgets,
+  onIncludeBudgetsChange,
+  excludeOverlappingBudgets,
+  onExcludeOverlappingBudgetsChange,
+  overlapCount,
+  overlappingBudgetsExcluded,
+}: {
+  includeBudgets: boolean;
+  onIncludeBudgetsChange: (checked: boolean) => void;
+  excludeOverlappingBudgets: boolean;
+  onExcludeOverlappingBudgetsChange: (checked: boolean) => void;
+  overlapCount: number;
+  overlappingBudgetsExcluded: boolean;
+}) {
+  return (
+    <Card>
+      <CardContent className="py-4 space-y-3">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <Label htmlFor="include-budgets" className="text-sm font-medium">
+              Include category budgets as expenses
+            </Label>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Adds this month&apos;s budgeted amount for every category on top of the
+              recurring totals.
+            </p>
+          </div>
+          <Switch
+            id="include-budgets"
+            checked={includeBudgets}
+            onCheckedChange={onIncludeBudgetsChange}
+          />
+        </div>
+        {includeBudgets && (
+          <div className="flex items-start justify-between gap-4 border-t pt-3">
+            <div className="min-w-0">
+              <Label htmlFor="exclude-overlapping-budgets" className="text-sm font-medium">
+                Exclude categories already covered by recurring items
+              </Label>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Skips category budgets that also have an active recurring bill or subscription
+                so they aren&apos;t counted twice.
+              </p>
+            </div>
+            <Switch
+              id="exclude-overlapping-budgets"
+              checked={excludeOverlappingBudgets}
+              onCheckedChange={onExcludeOverlappingBudgetsChange}
+            />
+          </div>
+        )}
+        {includeBudgets && overlapCount > 0 && !overlappingBudgetsExcluded && (
+          <div className="flex items-start gap-2 rounded-md bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-px" />
+            <span>
+              {overlapCount}{" "}
+              {overlapCount === 1 ? "category is" : "categories are"}{" "}
+              budgeted <em>and</em> already covered by a recurring bill or subscription —
+              that spend is counted twice here.
+            </span>
+          </div>
+        )}
+        {includeBudgets && overlapCount > 0 && overlappingBudgetsExcluded && (
+          <p className="rounded-md bg-muted/60 border px-3 py-2 text-xs text-muted-foreground">
+            {overlapCount}{" "}
+            {overlapCount === 1 ? "category" : "categories"}{" "}
+            already covered by a recurring bill or subscription{" "}
+            {overlapCount === 1 ? "is" : "are"} excluded from Category Budgets.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function ForecastPage() {
   const [period, setPeriod] = useState<Period>("monthly");
   const [includeBudgets, setIncludeBudgets] = useState(false);
+  const [excludeOverlappingBudgets, setExcludeOverlappingBudgets] = useState(false);
 
-  const { data: forecast, isLoading, isError } = useForecast(includeBudgets);
+  const { data: forecast, isLoading, isError } = useForecast(
+    includeBudgets,
+    excludeOverlappingBudgets,
+  );
   const { data: extras = [] } = useExtraExpenses();
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -356,37 +436,14 @@ export default function ForecastPage() {
       <ScenarioPanel />
 
       {/* Budget inclusion toggle */}
-      <Card>
-        <CardContent className="py-4 space-y-3">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <Label htmlFor="include-budgets" className="text-sm font-medium">
-                Include category budgets as expenses
-              </Label>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Adds this month&apos;s budgeted amount for every category on top of the
-                recurring totals.
-              </p>
-            </div>
-            <Switch
-              id="include-budgets"
-              checked={includeBudgets}
-              onCheckedChange={setIncludeBudgets}
-            />
-          </div>
-          {includeBudgets && forecast.budget_overlap_count > 0 && (
-            <div className="flex items-start gap-2 rounded-md bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-px" />
-              <span>
-                {forecast.budget_overlap_count}{" "}
-                {forecast.budget_overlap_count === 1 ? "category is" : "categories are"}{" "}
-                budgeted <em>and</em> already covered by a recurring bill or subscription —
-                that spend is counted twice here.
-              </span>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <BudgetInclusionCard
+        includeBudgets={includeBudgets}
+        onIncludeBudgetsChange={setIncludeBudgets}
+        excludeOverlappingBudgets={excludeOverlappingBudgets}
+        onExcludeOverlappingBudgetsChange={setExcludeOverlappingBudgets}
+        overlapCount={forecast.budget_overlap_count}
+        overlappingBudgetsExcluded={forecast.overlapping_budgets_excluded}
+      />
 
       {/* Extra expenses */}
       <Card>

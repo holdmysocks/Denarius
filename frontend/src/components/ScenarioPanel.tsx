@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -451,6 +452,62 @@ function Delta({ label, baseline, scenario, delta, sub }: { label: string; basel
   );
 }
 
+export function ScenarioBaselineOptions({
+  includeExtraExpenses,
+  onIncludeExtraExpensesChange,
+  includeBudgets,
+  onIncludeBudgetsChange,
+  excludeOverlappingBudgets,
+  onExcludeOverlappingBudgetsChange,
+}: {
+  includeExtraExpenses: boolean;
+  onIncludeExtraExpensesChange: (checked: boolean) => void;
+  includeBudgets: boolean;
+  onIncludeBudgetsChange: (checked: boolean) => void;
+  excludeOverlappingBudgets: boolean;
+  onExcludeOverlappingBudgetsChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+      <div className="flex items-center gap-2">
+        <Switch
+          id="scenario-include-extras"
+          checked={includeExtraExpenses}
+          onCheckedChange={onIncludeExtraExpensesChange}
+        />
+        <label htmlFor="scenario-include-extras" className="cursor-pointer select-none font-medium">
+          Include extra expenses
+        </label>
+      </div>
+      <div className="flex items-center gap-2">
+        <Switch
+          id="scenario-include-budgets"
+          checked={includeBudgets}
+          onCheckedChange={onIncludeBudgetsChange}
+        />
+        <label htmlFor="scenario-include-budgets" className="cursor-pointer select-none font-medium">
+          Include category budgets
+        </label>
+      </div>
+      {includeBudgets && (
+        <div className="flex items-center gap-2">
+          <Switch
+            id="scenario-exclude-overlaps"
+            checked={excludeOverlappingBudgets}
+            onCheckedChange={onExcludeOverlappingBudgetsChange}
+          />
+          <label
+            htmlFor="scenario-exclude-overlaps"
+            className="cursor-pointer select-none text-muted-foreground"
+          >
+            Exclude recurring overlaps
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** What-if scenarios overlaid on the baseline projection. Read-only: real data never changes. */
 export default function ScenarioPanel() {
   const timezone = useSettingsStore((s) => s.timezone);
@@ -462,12 +519,19 @@ export default function ScenarioPanel() {
   const [selectedId, setSelectedId] = useState(BASELINE);
   const [months, setMonths] = useState(12);
   const [metric, setMetric] = useState<"liquid" | "net_worth">("liquid");
+  const [includeExtraExpenses, setIncludeExtraExpenses] = useState(false);
+  const [includeBudgets, setIncludeBudgets] = useState(false);
+  const [excludeOverlappingBudgets, setExcludeOverlappingBudgets] = useState(true);
   const [editor, setEditor] = useState<{ scenario: Scenario | null } | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const selected = scenarios.find((s) => s.id === selectedId) ?? null;
   const adjustments = selected?.adjustments ?? NO_ADJUSTMENTS;
-  const { data: projection, isError } = useScenarioProjection(adjustments, months);
+  const { data: projection, isError } = useScenarioProjection(adjustments, months, {
+    includeExtraExpenses,
+    includeBudgets,
+    excludeOverlappingBudgets,
+  });
 
   const chartData = useMemo(
     () =>
@@ -560,6 +624,15 @@ export default function ScenarioPanel() {
           </div>
         </div>
 
+        <ScenarioBaselineOptions
+          includeExtraExpenses={includeExtraExpenses}
+          onIncludeExtraExpensesChange={setIncludeExtraExpenses}
+          includeBudgets={includeBudgets}
+          onIncludeBudgetsChange={setIncludeBudgets}
+          excludeOverlappingBudgets={excludeOverlappingBudgets}
+          onExcludeOverlappingBudgetsChange={setExcludeOverlappingBudgets}
+        />
+
         {deleteError && (
           <p className="text-xs text-destructive" role="alert">
             {deleteError}
@@ -639,9 +712,20 @@ export default function ScenarioPanel() {
         ))}
 
         <p className="text-xs text-muted-foreground">
-          Cash is checking, savings and cash accounts projected from recurring items. Loans follow
-          their amortisation schedule from today&apos;s balance; regular loan payments are assumed to
-          be among your recurring bills, so only extra payments are taken from cash.
+          Cash is checking, savings and cash accounts projected from{" "}
+          {[
+            "recurring items",
+            includeExtraExpenses && "extra expenses",
+            includeBudgets &&
+              (excludeOverlappingBudgets
+                ? "category budgets (excluding recurring overlaps)"
+                : "category budgets"),
+          ]
+            .filter(Boolean)
+            .join(", ")}
+          . Loans follow their amortisation schedule from today&apos;s balance; regular loan
+          payments are assumed to be among your recurring bills, so only extra payments are taken
+          from cash.
         </p>
       </CardContent>
 

@@ -277,6 +277,9 @@ class ScenarioOut(BaseModel):
 class ProjectIn(BaseModel):
     adjustments: Adjustments = []
     months: int = Field(default=12, ge=1, le=120)
+    include_extra_expenses: bool = False
+    include_budgets: bool = False
+    exclude_overlapping_budgets: bool = False
 
 
 class ProjectPoint(BaseModel):

@@ -5,6 +5,7 @@ Pure. A scenario is a list of adjustment dicts (validated by
 scenario can never alter real data.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -309,6 +310,61 @@ def _side(
         points.append(SeriesPoint(d, day.balance, net_worth))
     lowest = min(projection.days, key=lambda day: (day.balance, day.date))
     return ScenarioSide(points, lowest.balance, lowest.date)
+
+
+def baseline_forecast_flows(
+    target_account_id: str,
+    today: date,
+    *,
+    extra_expenses: Sequence[tuple[str, str, Decimal, str]] = (),
+    budgets: Sequence[tuple[str, str, str, Decimal]] = (),
+    expense_category_ids: set[str] | frozenset[str] = frozenset(),
+    exclude_overlapping_budgets: bool = False,
+) -> list[Flow]:
+    """Turn Forecast Extra Expenses and Category Budgets into monthly/yearly flows.
+
+    Synthetic flows start one period after ``today`` so Day 0 balances match real
+    current accounts and 12 months contain 12 monthly / 1 yearly occurrence.
+    """
+    out: list[Flow] = []
+    next_month = today + relativedelta(months=1)
+    next_year = today + relativedelta(years=1)
+
+    for eid, name, amount, frequency in extra_expenses:
+        if amount <= 0:
+            continue
+        yearly = frequency == "yearly"
+        out.append(
+            Flow(
+                id=f"baseline:extra:{eid}",
+                name=name,
+                account_id=target_account_id,
+                amount=-abs(amount),
+                first_date=next_year if yearly else next_month,
+                frequency="annually" if yearly else "monthly",
+                kind="extra",
+                carry_overdue=False,
+            )
+        )
+
+    for bid, category_id, name, amount in budgets:
+        if amount <= 0:
+            continue
+        if exclude_overlapping_budgets and category_id in expense_category_ids:
+            continue
+        out.append(
+            Flow(
+                id=f"baseline:budget:{bid}",
+                name=name,
+                account_id=target_account_id,
+                amount=-abs(amount),
+                first_date=next_month,
+                frequency="monthly",
+                kind="budget",
+                carry_overdue=False,
+            )
+        )
+    return out
 
 
 def project_scenario(
