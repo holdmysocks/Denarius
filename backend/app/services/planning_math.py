@@ -1,5 +1,6 @@
 """Sinking-fund and safe-to-spend arithmetic. Pure — no database, no clock."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, ROUND_UP, Decimal
@@ -87,6 +88,8 @@ class SafeToSpend:
     liquid_balance: Decimal
     fund_allocations: Decimal
     upcoming_bills: Decimal
+    credit_card_due: Decimal
+    include_credit_cards: bool
     next_income_date: date | None
     window_end: date
     bills: list[UpcomingBill]
@@ -98,8 +101,10 @@ def safe_to_spend(
     fund_allocations: list[tuple[str, Decimal]],
     today: date,
     window_days: int = SAFE_TO_SPEND_WINDOW_DAYS,
+    credit_card_accounts: Sequence[ProjectionAccount] = (),
+    include_credit_cards: bool = False,
 ) -> SafeToSpend:
-    """safe to spend = liquid balances − fund allocations − bills before next income.
+    """safe to spend = liquid balances − fund allocations − bills before next income [− credit cards due].
 
     * liquid balances: current balance of every account in ``liquid_accounts``
       (the caller passes active checking, savings and cash accounts).
@@ -108,6 +113,10 @@ def safe_to_spend(
       Per account the deduction is capped at that account's balance (zero for
       an overdrawn account): a fund allocated beyond the money in its own
       account cannot claim money held in another account.
+    * credit cards due: when ``include_credit_cards`` is true, the total
+      owed across ``credit_card_accounts`` (``max(-balance, 0)`` per card, so
+      overpaid/positive card balances do not inflate liquid cash) is also
+      deducted. ``credit_card_due`` is always computed and returned.
     * bills before next income: every bill/subscription occurrence on those
       accounts dated from today up to and including the next income date.
       Overdue items count as due today (auto-posted items once per missed
@@ -149,11 +158,15 @@ def safe_to_spend(
         (min(allocated.get(a.id, ZERO), max(a.balance, ZERO)) for a in liquid_accounts), ZERO
     )
     upcoming = sum((b.amount for b in bills), ZERO)
+    card_due = sum((max(-a.balance, ZERO) for a in credit_card_accounts), ZERO)
+    deducted_cards = card_due if include_credit_cards else ZERO
     return SafeToSpend(
-        amount=liquid - earmarked - upcoming,
+        amount=liquid - earmarked - upcoming - deducted_cards,
         liquid_balance=liquid,
         fund_allocations=earmarked,
         upcoming_bills=upcoming,
+        credit_card_due=card_due,
+        include_credit_cards=include_credit_cards,
         next_income_date=next_income,
         window_end=window_end,
         bills=bills,

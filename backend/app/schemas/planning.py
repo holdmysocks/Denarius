@@ -114,6 +114,8 @@ class SafeToSpendOut(BaseModel):
     liquid_balance: float
     fund_allocations: float
     upcoming_bills: float
+    credit_card_due: float
+    include_credit_cards: bool
     next_income_date: Optional[Date]
     window_end: Date
     bills: list[SafeToSpendBill]

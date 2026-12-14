@@ -219,6 +219,53 @@ class SafeToSpendTests(unittest.TestCase):
         self.assertEqual([b.date for b in result.bills], [today, date(2028, 2, 29)])
         self.assertEqual(result.upcoming_bills, D("2400"))
 
+    def test_credit_cards_excluded_by_default_still_report_due_amount(self):
+        cards = [
+            ProjectionAccount("cc1", "Visa", D("-450.25")),
+            ProjectionAccount("cc2", "Mastercard", D("-100.00")),
+        ]
+        result = safe_to_spend(
+            self.accounts, [], [], self.today, credit_card_accounts=cards
+        )
+        self.assertFalse(result.include_credit_cards)
+        self.assertEqual(result.credit_card_due, D("550.25"))
+        self.assertEqual(result.amount, D("7000.00"))
+
+    def test_include_credit_cards_deducts_owed_balances(self):
+        cards = [
+            ProjectionAccount("cc1", "Visa", D("-450.25")),
+            ProjectionAccount("cc2", "Mastercard", D("-100.00")),
+        ]
+        flows = [flow("Rent", "-1200", date(2027, 3, 15))]
+        result = safe_to_spend(
+            self.accounts,
+            flows,
+            [("chk", D("250.00"))],
+            self.today,
+            credit_card_accounts=cards,
+            include_credit_cards=True,
+        )
+        self.assertTrue(result.include_credit_cards)
+        self.assertEqual(result.credit_card_due, D("550.25"))
+        self.assertEqual(result.amount, D("7000.00") - D("250.00") - D("1200") - D("550.25"))
+
+    def test_positive_or_zero_credit_card_balance_does_not_inflate_safe_to_spend(self):
+        cards = [
+            ProjectionAccount("cc1", "Visa", D("-200.00")),
+            ProjectionAccount("cc2", "Amex", D("75.00")),  # overpaid/credit balance
+            ProjectionAccount("cc3", "Discover", D("0.00")),
+        ]
+        result = safe_to_spend(
+            self.accounts,
+            [],
+            [],
+            self.today,
+            credit_card_accounts=cards,
+            include_credit_cards=True,
+        )
+        self.assertEqual(result.credit_card_due, D("200.00"))
+        self.assertEqual(result.amount, D("6800.00"))
+
 
 if __name__ == "__main__":
     unittest.main()

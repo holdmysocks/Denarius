@@ -188,16 +188,24 @@ export interface SafeToSpend {
   liquid_balance: number;
   fund_allocations: number;
   upcoming_bills: number;
+  credit_card_due: number;
+  include_credit_cards: boolean;
   next_income_date: string | null;
   window_end: string;
   bills: Array<{ name: string; account_id: string; date: string; amount: number }>;
   formula: string;
 }
 
-export function useSafeToSpend() {
+export function useSafeToSpend(includeCreditCards = false) {
   return useQuery<SafeToSpend>({
-    queryKey: ["safe-to-spend"],
-    queryFn: async () => (await api.get<SafeToSpend>("/cashflow/safe-to-spend")).data,
+    queryKey: ["safe-to-spend", includeCreditCards],
+    queryFn: async () =>
+      (
+        await api.get<SafeToSpend>("/cashflow/safe-to-spend", {
+          params: { include_credit_cards: includeCreditCards },
+        })
+      ).data,
+    placeholderData: (previous) => previous,
     refetchInterval: 60_000,
   });
 }

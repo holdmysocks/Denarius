@@ -112,6 +112,16 @@ def liquid_accounts(accounts: list[Account]) -> list[ProjectionAccount]:
     ]
 
 
+def credit_card_accounts(accounts: list[Account]) -> list[ProjectionAccount]:
+    return [
+        ProjectionAccount(
+            str(a.id), a.name, a.current_balance, a.low_balance_threshold, in_total=False
+        )
+        for a in accounts
+        if a.type == AccountType.credit_card
+    ]
+
+
 async def build_calendar(
     db: AsyncSession, today: date, days: int
 ) -> tuple[Projection, list[Account]]:

@@ -2,13 +2,17 @@ import { Info, RefreshCw, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSafeToSpend } from "@/api/planning";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
+import { useDashboardStore } from "@/store/dashboardStore";
 
-/** Dashboard tile: liquid balances − fund allocations − bills due before the next income. */
+/** Dashboard tile: liquid balances − fund allocations [− credit cards due] − bills due before the next income. */
 export default function SafeToSpendCard() {
-  const { data, isError, isFetching, refetch } = useSafeToSpend();
+  const includeCreditCards = useDashboardStore((s) => s.includeCreditCardsInSafeToSpend);
+  const setIncludeCreditCards = useDashboardStore((s) => s.setIncludeCreditCardsInSafeToSpend);
+  const { data, isError, isFetching, refetch } = useSafeToSpend(includeCreditCards);
 
   // A failed background refresh keeps showing the last good figure; only a
   // card with nothing to show reports the error.
@@ -31,7 +35,7 @@ export default function SafeToSpendCard() {
 
   return (
     <Card data-testid="safe-to-spend">
-      <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
+      <CardHeader className="pb-2 flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle className="text-sm font-medium text-muted-foreground flex items-center gap-1.5">
           Safe to spend
           <TooltipProvider delayDuration={0}>
@@ -45,7 +49,22 @@ export default function SafeToSpendCard() {
             </Tooltip>
           </TooltipProvider>
         </CardTitle>
-        <ShieldCheck className="h-4 w-4 text-muted-foreground" />
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="safe-to-spend-include-cards"
+              className="text-xs text-muted-foreground cursor-pointer select-none"
+            >
+              Include credit cards due
+            </label>
+            <Switch
+              id="safe-to-spend-include-cards"
+              checked={includeCreditCards}
+              onCheckedChange={setIncludeCreditCards}
+            />
+          </div>
+          <ShieldCheck className="hidden sm:block h-4 w-4 text-muted-foreground" />
+        </div>
       </CardHeader>
       <CardContent>
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
@@ -56,7 +75,16 @@ export default function SafeToSpendCard() {
             {formatCurrency(data.liquid_balance)} in accounts &minus;{" "}
             <Link to="/funds" className="underline-offset-2 hover:underline">
               {formatCurrency(data.fund_allocations)} in funds
-            </Link>{" "}
+            </Link>
+            {data.include_credit_cards && (
+              <>
+                {" "}
+                &minus;{" "}
+                <Link to="/accounts" className="underline-offset-2 hover:underline">
+                  {formatCurrency(data.credit_card_due)} on credit cards
+                </Link>
+              </>
+            )}{" "}
             &minus;{" "}
             <Link to="/calendar" className="underline-offset-2 hover:underline">
               {formatCurrency(data.upcoming_bills)} in bills

@@ -173,9 +173,49 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.liquid_balance, 6000.0)
         self.assertEqual(result.fund_allocations, 400.0)
         self.assertEqual(result.upcoming_bills, 700.0)
+        self.assertEqual(result.credit_card_due, 0.0)
+        self.assertFalse(result.include_credit_cards)
         self.assertEqual(result.next_income_date, self.today + timedelta(days=5))
         self.assertEqual(result.amount, 4900.0)
         self.assertIn("Safe to spend =", result.formula)
+
+    async def test_safe_to_spend_toggle_includes_credit_card_due(self):
+        self.db.add_all([
+            Account(
+                name=f"Visa {self.suffix}",
+                type=AccountType.credit_card,
+                current_balance=D("-350.00"),
+                initial_balance=D("-350.00"),
+                is_active=True,
+            ),
+            Account(
+                name=f"Closed Card {self.suffix}",
+                type=AccountType.credit_card,
+                current_balance=D("-999.00"),
+                initial_balance=D("-999.00"),
+                is_active=False,
+            ),
+            Account(
+                name=f"Credit Balance Card {self.suffix}",
+                type=AccountType.credit_card,
+                current_balance=D("40.00"),
+                initial_balance=D("40.00"),
+                is_active=True,
+            ),
+        ])
+        await self.db.commit()
+
+        without_cards = await cashflow.get_safe_to_spend(self.db, self.user, include_credit_cards=False)
+        self.assertFalse(without_cards.include_credit_cards)
+        self.assertEqual(without_cards.credit_card_due, 350.0)
+        self.assertEqual(without_cards.amount, 6000.0)
+        self.assertNotIn("credit cards", without_cards.formula)
+
+        with_cards = await cashflow.get_safe_to_spend(self.db, self.user, include_credit_cards=True)
+        self.assertTrue(with_cards.include_credit_cards)
+        self.assertEqual(with_cards.credit_card_due, 350.0)
+        self.assertEqual(with_cards.amount, 5650.0)
+        self.assertIn("credit cards", with_cards.formula)
 
     # ── Calendar and low-balance alert ───────────────────────────────────────
 
