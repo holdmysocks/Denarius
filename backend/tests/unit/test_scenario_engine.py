@@ -13,6 +13,7 @@ from app.services.scenario_engine import (
     ScenarioAccount,
     amortize,
     apply_adjustments,
+    baseline_forecast_flows,
     next_payment_date,
     project_scenario,
     split_flow,
@@ -360,6 +361,50 @@ class AdjustmentSchemaTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ScenarioCreate(name="Big", adjustments=too_many)
         self.assertEqual(ProjectIn().months, 12)
+        self.assertFalse(ProjectIn().include_extra_expenses)
+        self.assertFalse(ProjectIn().include_budgets)
+        self.assertFalse(ProjectIn().exclude_overlapping_budgets)
+
+
+class BaselineForecastFlowTests(unittest.TestCase):
+    def test_baseline_forecast_flows_preserve_day_zero_and_project_yearly_totals(self):
+        accounts = [ScenarioAccount("chk", "Checking", AccountType.checking, D("10000"), True)]
+        extra_and_budget = baseline_forecast_flows(
+            "chk",
+            TODAY,
+            extra_expenses=[
+                ("e1", "Gas", D("150"), "monthly"),
+                ("e2", "Vacation", D("1200"), "yearly"),
+                ("e3", "Zero", D("0"), "monthly"),
+            ],
+            budgets=[
+                ("b1", "cat-rent", "Rent", D("1000")),
+                ("b2", "cat-food", "Groceries", D("500")),
+            ],
+            expense_category_ids={"cat-rent"},
+            exclude_overlapping_budgets=False,
+        )
+        result = project_scenario(accounts, extra_and_budget, [], [], TODAY, months=12)
+        # Day 0 unchanged
+        self.assertEqual(result.baseline.points[0].liquid, D("10000"))
+        # 12 * (150 + 1000 + 500) + 1200 = 21000 deducted over 12 months
+        self.assertEqual(result.baseline.points[-1].liquid, D("10000") - D("21000"))
+
+    def test_exclude_overlapping_budgets_skips_recurring_categories(self):
+        accounts = [ScenarioAccount("chk", "Checking", AccountType.checking, D("10000"), True)]
+        flows = baseline_forecast_flows(
+            "chk",
+            TODAY,
+            budgets=[
+                ("b1", "cat-rent", "Rent", D("1000")),
+                ("b2", "cat-food", "Groceries", D("500")),
+            ],
+            expense_category_ids={"cat-rent"},
+            exclude_overlapping_budgets=True,
+        )
+        self.assertEqual([f.name for f in flows], ["Groceries"])
+        result = project_scenario(accounts, flows, [], [], TODAY, months=12)
+        self.assertEqual(result.baseline.points[-1].liquid, D("10000") - D("6000"))
 
 
 if __name__ == "__main__":

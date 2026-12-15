@@ -14,6 +14,7 @@ from starlette.datastructures import UploadFile
 
 from app.database import AsyncSessionLocal, engine
 from app.models.account import Account, AccountType
+from app.models.budget import Budget
 from app.models.category import Category, CategoryType
 from app.models.extra_expense import ExtraExpense, ExtraExpenseFrequency
 from app.models.recurring_item import RecurringFrequency, RecurringItem, RecurringType
@@ -303,6 +304,55 @@ class AuditFollowupTests(unittest.IsolatedAsyncioTestCase):
         )
         names = {line.name for group in forecast.expense_groups for line in group.items}
         self.assertNotIn(name, names)
+
+    async def test_forecast_can_exclude_overlapping_category_budgets(self):
+        rent_cat = Category(name=f"Rent {self.suffix}", type=CategoryType.expense)
+        groceries_cat = Category(name=f"Groceries {self.suffix}", type=CategoryType.expense)
+        self.db.add_all([rent_cat, groceries_cat])
+        await self.db.commit()
+
+        target_month = date(2099, 1, 1)
+        self.db.add_all([
+            RecurringItem(
+                name=f"Monthly Rent {self.suffix}",
+                account_id=self.checking.id,
+                category_id=rent_cat.id,
+                created_by=self.user.id,
+                amount=Decimal("1500.00"),
+                type=RecurringType.bill,
+                frequency=RecurringFrequency.monthly,
+                next_due_date=date.today(),
+            ),
+            Budget(category_id=rent_cat.id, month=target_month, amount=Decimal("1500.00")),
+            Budget(category_id=groceries_cat.id, month=target_month, amount=Decimal("600.00")),
+        ])
+        await self.db.commit()
+
+        with_overlaps = await get_forecast(
+            include_budgets=True,
+            budget_month=target_month,
+            db=self.db,
+            current_user=self.user,
+            exclude_overlapping_budgets=False,
+        )
+        self.assertEqual(with_overlaps.budget_overlap_count, 1)
+        self.assertFalse(with_overlaps.overlapping_budgets_excluded)
+        budgets_group = next(g for g in with_overlaps.expense_groups if g.key == "budgets")
+        self.assertEqual({item.name for item in budgets_group.items}, {rent_cat.name, groceries_cat.name})
+        self.assertEqual(budgets_group.monthly_total, 2100.0)
+
+        without_overlaps = await get_forecast(
+            include_budgets=True,
+            budget_month=target_month,
+            db=self.db,
+            current_user=self.user,
+            exclude_overlapping_budgets=True,
+        )
+        self.assertEqual(without_overlaps.budget_overlap_count, 1)
+        self.assertTrue(without_overlaps.overlapping_budgets_excluded)
+        budgets_group_filtered = next(g for g in without_overlaps.expense_groups if g.key == "budgets")
+        self.assertEqual([item.name for item in budgets_group_filtered.items], [groceries_cat.name])
+        self.assertEqual(budgets_group_filtered.monthly_total, 600.0)
 
     async def test_deleted_users_tokens_are_rejected(self):
         token = create_access_token({"sub": str(self.user.id)})

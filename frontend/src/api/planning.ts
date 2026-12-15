@@ -403,12 +403,40 @@ export function useDeleteScenario() {
   });
 }
 
+export interface ScenarioProjectionOptions {
+  includeExtraExpenses?: boolean;
+  includeBudgets?: boolean;
+  excludeOverlappingBudgets?: boolean;
+}
+
 /** Baseline vs. the given adjustments. Read-only on the server. */
-export function useScenarioProjection(adjustments: Adjustment[], months: number) {
+export function useScenarioProjection(
+  adjustments: Adjustment[],
+  months: number,
+  options: ScenarioProjectionOptions = {},
+) {
+  const includeExtraExpenses = Boolean(options.includeExtraExpenses);
+  const includeBudgets = Boolean(options.includeBudgets);
+  const excludeOverlappingBudgets = includeBudgets && Boolean(options.excludeOverlappingBudgets);
   return useQuery<ScenarioProjection>({
-    queryKey: ["scenario-projection", months, adjustments],
+    queryKey: [
+      "scenario-projection",
+      months,
+      adjustments,
+      includeExtraExpenses,
+      includeBudgets,
+      excludeOverlappingBudgets,
+    ],
     queryFn: async () =>
-      (await api.post<ScenarioProjection>("/scenarios/project", { adjustments, months })).data,
+      (
+        await api.post<ScenarioProjection>("/scenarios/project", {
+          adjustments,
+          months,
+          include_extra_expenses: includeExtraExpenses,
+          include_budgets: includeBudgets,
+          exclude_overlapping_budgets: excludeOverlappingBudgets,
+        })
+      ).data,
     placeholderData: (previous) => previous,
   });
 }

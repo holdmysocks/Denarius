@@ -130,7 +130,13 @@ async def project(
     are ignored.
     """
     today = await get_app_date(db)
-    accounts, flows, loans = await load_scenario_inputs(db, today)
+    accounts, flows, loans = await load_scenario_inputs(
+        db,
+        today,
+        include_extra_expenses=data.include_extra_expenses,
+        include_budgets=data.include_budgets,
+        exclude_overlapping_budgets=data.exclude_overlapping_budgets,
+    )
     result = project_scenario(
         accounts,
         flows,

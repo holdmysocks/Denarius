@@ -37,6 +37,7 @@ export interface Forecast {
   budgets_included: boolean;
   budget_month: string | null;
   budget_overlap_count: number;
+  overlapping_budgets_excluded: boolean;
 }
 
 export interface ExtraExpenseOut {
@@ -58,13 +59,23 @@ export interface ExtraExpenseCreateInput {
 
 export type ExtraExpenseUpdateInput = Partial<ExtraExpenseCreateInput> & { is_active?: boolean };
 
-export function useForecast(includeBudgets: boolean = false) {
+export function useForecast(
+  includeBudgets: boolean = false,
+  excludeOverlappingBudgets: boolean = false,
+) {
+  const excludeOverlaps = includeBudgets && excludeOverlappingBudgets;
   return useQuery<Forecast>({
-    queryKey: ["forecast", includeBudgets],
+    queryKey: ["forecast", includeBudgets, excludeOverlaps],
     queryFn: () =>
       api
-        .get<Forecast>("/forecast", { params: { include_budgets: includeBudgets } })
+        .get<Forecast>("/forecast", {
+          params: {
+            include_budgets: includeBudgets,
+            exclude_overlapping_budgets: excludeOverlaps,
+          },
+        })
         .then((r) => r.data),
+    placeholderData: (previous) => previous,
   });
 }
 
@@ -80,6 +91,7 @@ function useExtraExpenseInvalidation() {
   return () => {
     qc.invalidateQueries({ queryKey: ["extra-expenses"] });
     qc.invalidateQueries({ queryKey: ["forecast"] });
+    qc.invalidateQueries({ queryKey: ["scenario-projection"] });
   };
 }
 

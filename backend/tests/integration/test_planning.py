@@ -13,6 +13,8 @@ from sqlalchemy import delete, func, select
 from app.database import AsyncSessionLocal, engine
 from app.models.account import Account, AccountType
 from app.models.budget import Budget
+from app.models.category import Category, CategoryType
+from app.models.extra_expense import ExtraExpense, ExtraExpenseFrequency
 from app.models.mortgage_detail import MortgageDetail
 from app.models.planning import FundContribution, Scenario, SinkingFund
 from app.models.push_subscription import NotificationLog, PushSubscription
@@ -31,6 +33,7 @@ from app.schemas.planning import (
 )
 from app.services import alert_service, push_service
 from app.utils.app_date import get_app_date
+from app.utils.date_utils import first_of_month
 
 D = Decimal
 
@@ -44,6 +47,7 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         await self.db.execute(delete(NotificationLog))
         await self.db.execute(delete(PushSubscription))
         await self.db.execute(delete(Budget))
+        await self.db.execute(delete(ExtraExpense))
         await self.db.execute(RecurringItem.__table__.update().values(is_active=False))
         await self.db.execute(Account.__table__.update().values(is_active=False, low_balance_threshold=None))
         await self.db.execute(SinkingFund.__table__.update().values(deleted_at=func.now()))
@@ -370,6 +374,69 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
             select(func.count()).select_from(FundContribution).where(FundContribution.fund_id == fund.id)
         )
         self.assertEqual(left, 0)
+
+    async def test_scenario_projection_can_include_extras_and_budgets(self):
+        rent_cat = Category(name=f"Rent {self.suffix}", type=CategoryType.expense)
+        food_cat = Category(name=f"Food {self.suffix}", type=CategoryType.expense)
+        self.db.add_all([rent_cat, food_cat])
+        await self.db.commit()
+
+        month_start = first_of_month(self.today)
+        self.db.add_all([
+            RecurringItem(
+                name=f"Rent {self.suffix}",
+                account_id=self.checking.id,
+                category_id=rent_cat.id,
+                created_by=self.user.id,
+                amount=D("1000.00"),
+                type=RecurringType.bill,
+                frequency=RecurringFrequency.monthly,
+                next_due_date=self.today + timedelta(days=5),
+            ),
+            ExtraExpense(
+                name=f"Gas {self.suffix}",
+                amount=D("100.00"),
+                frequency=ExtraExpenseFrequency.monthly,
+                is_active=True,
+                created_by=self.user.id,
+            ),
+            Budget(category_id=rent_cat.id, month=month_start, amount=D("1000.00")),
+            Budget(category_id=food_cat.id, month=month_start, amount=D("400.00")),
+        ])
+        await self.db.commit()
+
+        base_only = await scenarios.project(ProjectIn(months=12), self.db, self.user)
+        with_all = await scenarios.project(
+            ProjectIn(
+                months=12,
+                include_extra_expenses=True,
+                include_budgets=True,
+                exclude_overlapping_budgets=False,
+            ),
+            self.db,
+            self.user,
+        )
+        without_overlaps = await scenarios.project(
+            ProjectIn(
+                months=12,
+                include_extra_expenses=True,
+                include_budgets=True,
+                exclude_overlapping_budgets=True,
+            ),
+            self.db,
+            self.user,
+        )
+
+        # 12 months * (100 extra + 1000 rent budget + 400 food budget)
+        self.assertEqual(
+            with_all.summary.liquid_baseline,
+            base_only.summary.liquid_baseline - 12 * 1500.0,
+        )
+        # Overlap skipped: 12 months * (100 extra + 400 food budget)
+        self.assertEqual(
+            without_overlaps.summary.liquid_baseline,
+            base_only.summary.liquid_baseline - 12 * 500.0,
+        )
 
 
 if __name__ == "__main__":

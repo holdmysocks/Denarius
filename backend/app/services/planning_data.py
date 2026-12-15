@@ -9,8 +9,12 @@ from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.account import Account, AccountType
+from app.models.budget import Budget
+from app.models.category import Category
+from app.models.extra_expense import ExtraExpense
 from app.models.mortgage_detail import MortgageDetail
 from app.models.planning import SinkingFund
 from app.models.recurring_item import RecurringItem, RecurringType
@@ -22,7 +26,13 @@ from app.services.projection import (
     first_low_crossings,
     project_daily,
 )
-from app.services.scenario_engine import Loan, ScenarioAccount, next_payment_date
+from app.services.scenario_engine import (
+    Loan,
+    ScenarioAccount,
+    baseline_forecast_flows,
+    next_payment_date,
+)
+from app.utils.date_utils import first_of_month
 
 LIQUID_TYPES = {AccountType.checking, AccountType.savings, AccountType.cash}
 DEBT_TYPES = {AccountType.mortgage, AccountType.loan}
@@ -131,7 +141,12 @@ async def build_calendar(
 
 
 async def load_scenario_inputs(
-    db: AsyncSession, today: date
+    db: AsyncSession,
+    today: date,
+    *,
+    include_extra_expenses: bool = False,
+    include_budgets: bool = False,
+    exclude_overlapping_budgets: bool = False,
 ) -> tuple[list[ScenarioAccount], list[Flow], list[Loan]]:
     accounts = await load_accounts(db)
     flows = await load_recurring_flows(db)
@@ -167,6 +182,86 @@ async def load_scenario_inputs(
                     next_payment_date=next_payment_date(detail.start_date, today),
                 )
             )
+
+    if include_extra_expenses or include_budgets:
+        target_account_id = next((a.id for a in scenario_accounts if a.liquid), None)
+        if target_account_id is None:
+            target_account_id = "__forecast_expenses__"
+            scenario_accounts.append(
+                ScenarioAccount(
+                    target_account_id,
+                    "Forecast expenses",
+                    AccountType.cash,
+                    Decimal("0.00"),
+                    True,
+                )
+            )
+
+        extra_tuples: list[tuple[str, str, Decimal, str]] = []
+        if include_extra_expenses:
+            extras = (
+                await db.execute(
+                    select(ExtraExpense).where(
+                        ExtraExpense.deleted_at.is_(None),
+                        ExtraExpense.is_active.is_(True),
+                    )
+                )
+            ).scalars().all()
+            extra_tuples = [
+                (str(e.id), e.name, e.amount, e.frequency.value) for e in extras
+            ]
+
+        budget_tuples: list[tuple[str, str, str, Decimal]] = []
+        expense_category_ids: set[str] = set()
+        if include_budgets:
+            if exclude_overlapping_budgets:
+                cat_rows = await db.execute(
+                    select(RecurringItem.category_id)
+                    .join(Account, RecurringItem.account_id == Account.id)
+                    .where(
+                        RecurringItem.deleted_at.is_(None),
+                        RecurringItem.is_active.is_(True),
+                        RecurringItem.type != RecurringType.income,
+                        RecurringItem.category_id.is_not(None),
+                        Account.deleted_at.is_(None),
+                        Account.is_active.is_(True),
+                    )
+                    .distinct()
+                )
+                expense_category_ids = {str(cid) for cid in cat_rows.scalars().all() if cid}
+
+            budgets = (
+                await db.execute(
+                    select(Budget)
+                    .options(selectinload(Budget.category))
+                    .join(Category, Budget.category_id == Category.id)
+                    .where(
+                        Budget.month == first_of_month(today),
+                        Category.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+            budget_tuples = [
+                (
+                    str(b.id),
+                    str(b.category_id),
+                    b.category.name if b.category else "Uncategorized",
+                    b.amount,
+                )
+                for b in budgets
+            ]
+
+        flows.extend(
+            baseline_forecast_flows(
+                target_account_id,
+                today,
+                extra_expenses=extra_tuples,
+                budgets=budget_tuples,
+                expense_category_ids=expense_category_ids,
+                exclude_overlapping_budgets=exclude_overlapping_budgets,
+            )
+        )
+
     return scenario_accounts, flows, loans
 
 
